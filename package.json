@@ -1,0 +1,28 @@
+{
+  "name": "pbos",
+  "private": true,
+  "description": "PBOS / MAREX: a miniature core banking system",
+  "type": "module",
+  "workspaces": [
+    "libs/iso8583",
+    "gateway",
+    "backoffice",
+    "tools"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test libs/iso8583/test/*.test.ts",
+    "test:e2e": "node --test --test-concurrency=1 tools/e2e/*.test.ts",
+    "gateway": "node --env-file-if-exists=.env gateway/src/main.ts",
+    "backoffice": "node --env-file-if-exists=.env backoffice/src/main.ts"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.11.0",
+    "typescript": "^5.9.0"
+  }
+}

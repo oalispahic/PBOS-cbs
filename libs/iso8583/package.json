@@ -1,0 +1,13 @@
+{
+  "name": "@pbos/iso8583",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "PBOS ISO 8583 codec, framing and host link (shared by gateway, back-office and tools)",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts"
+  }
+}

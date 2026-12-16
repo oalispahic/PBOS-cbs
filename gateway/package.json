@@ -1,0 +1,10 @@
+{
+  "name": "@pbos/gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Integration layer: terminal channel (ISO 8583 over TCP/TLS) in front of the CBS",
+  "dependencies": {
+    "@pbos/iso8583": "*"
+  }
+}

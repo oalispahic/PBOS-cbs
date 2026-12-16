@@ -1,0 +1,34 @@
+{
+  "$comment": "PBOS ISO 8583 dialect (based on ISO 8583:1987). Single source of truth: the Pascal CBS and the JS codec both load this file at startup. Change a field here and every component sees it.",
+  "version": "1.0",
+  "encoding": {
+    "charset": "ASCII",
+    "mti": "4 ASCII digits",
+    "bitmap": "ASCII hex, 16 chars per bitmap (secondary bitmap present when bit 1 is set)",
+    "lengthPrefix": "ASCII digits (LL = 2, LLL = 3)",
+    "frame": "2-byte big-endian length header, then the message bytes"
+  },
+  "fields": {
+    "2":   { "name": "Primary account number (PAN)",        "type": "n",   "length": 19,  "prefix": "LL",  "sensitive": true },
+    "3":   { "name": "Processing code",                     "type": "n",   "length": 6 },
+    "4":   { "name": "Amount, transaction (minor units)",   "type": "n",   "length": 12 },
+    "7":   { "name": "Transmission date & time (MMDDhhmmss)", "type": "n", "length": 10 },
+    "11":  { "name": "System trace audit number (STAN)",    "type": "n",   "length": 6 },
+    "12":  { "name": "Time, local transaction (hhmmss)",    "type": "n",   "length": 6 },
+    "13":  { "name": "Date, local transaction (MMDD)",      "type": "n",   "length": 4 },
+    "32":  { "name": "Acquiring institution ID code",       "type": "n",   "length": 11,  "prefix": "LL" },
+    "37":  { "name": "Retrieval reference number (RRN)",    "type": "an",  "length": 12 },
+    "38":  { "name": "Authorization ID response",           "type": "an",  "length": 6 },
+    "39":  { "name": "Response code",                       "type": "an",  "length": 2 },
+    "41":  { "name": "Card acceptor terminal ID",           "type": "ans", "length": 8 },
+    "42":  { "name": "Card acceptor ID code (merchant)",    "type": "ans", "length": 15 },
+    "48":  { "name": "Additional data, private (KEY=VALUE;...)", "type": "ans", "length": 999, "prefix": "LLL" },
+    "49":  { "name": "Currency code, transaction",          "type": "n",   "length": 3 },
+    "54":  { "name": "Additional amounts (balances)",       "type": "an",  "length": 120, "prefix": "LLL" },
+    "64":  { "name": "Message authentication code (hex, reserved)", "type": "an", "length": 16 },
+    "70":  { "name": "Network management information code", "type": "n",  "length": 3 },
+    "90":  { "name": "Original data elements",              "type": "n",   "length": 42 },
+    "102": { "name": "Account identification 1 (from)",     "type": "ans", "length": 28,  "prefix": "LL" },
+    "103": { "name": "Account identification 2 (to)",       "type": "ans", "length": 28,  "prefix": "LL" }
+  }
+}

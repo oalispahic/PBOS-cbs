@@ -1,0 +1,12 @@
+{
+  "name": "@pbos/backoffice",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Bank back-office: admin dashboard, operations, system monitor and test playground",
+  "dependencies": {
+    "@pbos/iso8583": "*",
+    "express": "^5.1.0",
+    "pg": "^8.16.0"
+  }
+}

@@ -2,10 +2,12 @@
 *.ppu
 *.o
 *.a
+*.res
+bin/
+build/
 
-# Build artifacts
-/build/
-/bin/
+# Node
+node_modules/
 
 # IDE / editor files
 .idea/
@@ -22,8 +24,10 @@ Thumbs.db
 .env.*
 !.env.example
 
-# Local database / runtime data
+# Local runtime data
 /data/
+journal/
+*.jnl
 *.db
 *.sqlite
 *.sqlite3

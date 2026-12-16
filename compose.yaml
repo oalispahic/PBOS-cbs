@@ -1,0 +1,111 @@
+# MAREX / PBOS on one Linux server.
+#
+#   cp .env.example .env   # then set real passwords
+#   docker compose up -d --build
+#
+# Network exposure (the safe default):
+#   5000  gateway terminal channel   -> published, so Cardputers on your LAN can connect
+#   8090  back-office                -> 127.0.0.1 only; reach it via SSH tunnel or your reverse proxy
+#   7000  CBS, 8080 gateway HTTP     -> internal network only, never published
+#   5432  PostgreSQL                 -> 127.0.0.1 only (for psql / backups)
+
+name: pbos
+
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: pbos
+      POSTGRES_USER: pbos_owner
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pbos_owner -d pbos"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # One-shot: applies db/migrations and (re)sets the application role passwords.
+  migrate:
+    image: postgres:18
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGDATABASE: pbos
+      PGUSER: pbos_owner
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      CBS_DB_PASSWORD: ${CBS_DB_PASSWORD:?set CBS_DB_PASSWORD in .env}
+      BACKOFFICE_DB_PASSWORD: ${BACKOFFICE_DB_PASSWORD:?set BACKOFFICE_DB_PASSWORD in .env}
+      MIGRATIONS_DIR: /db/migrations
+    volumes:
+      - ./db:/db:ro
+    entrypoint: ["sh", "/db/migrate.sh"]
+    restart: "no"
+
+  cbs:
+    build:
+      context: .
+      dockerfile: cbs/Dockerfile
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      CBS_DB_HOST: postgres
+      CBS_DB_NAME: pbos
+      CBS_DB_USER: pbos_cbs
+      CBS_DB_PASSWORD: ${CBS_DB_PASSWORD}
+    volumes:
+      - journal:/var/lib/pbos/journal
+    restart: unless-stopped
+
+  gateway:
+    build:
+      context: .
+      dockerfile: deploy/node.Dockerfile
+      args:
+        SERVICE: gateway
+    depends_on:
+      - cbs
+    environment:
+      CBS_HOST: cbs
+      CBS_PORT: "7000"
+      CBS_TIMEOUT_MS: ${CBS_TIMEOUT_MS:-5000}
+      GATEWAY_CHAOS: ${GATEWAY_CHAOS:-1}
+      GATEWAY_TLS_CERT: ${GATEWAY_TLS_CERT:-}
+      GATEWAY_TLS_KEY: ${GATEWAY_TLS_KEY:-}
+    ports:
+      - "${GATEWAY_TERMINAL_BIND:-0.0.0.0}:5000:5000"
+    restart: unless-stopped
+
+  backoffice:
+    build:
+      context: .
+      dockerfile: deploy/node.Dockerfile
+      args:
+        SERVICE: backoffice
+    depends_on:
+      - cbs
+      - gateway
+    environment:
+      CBS_HOST: cbs
+      CBS_PORT: "7000"
+      GATEWAY_HOST: gateway
+      GATEWAY_TERMINAL_PORT: "5000"
+      GATEWAY_URL: http://gateway:8080
+      BACKOFFICE_DB_HOST: postgres
+      BACKOFFICE_DB_PASSWORD: ${BACKOFFICE_DB_PASSWORD}
+      BACKOFFICE_USER: ${BACKOFFICE_USER:-admin}
+      BACKOFFICE_PASSWORD: ${BACKOFFICE_PASSWORD:?set BACKOFFICE_PASSWORD in .env}
+    ports:
+      - "${BACKOFFICE_BIND:-127.0.0.1}:8090:8090"
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  journal:
