@@ -18,12 +18,16 @@ export function localDate(d = new Date()): string {
 
 /**
  * System trace audit number: 000001..999999, then wraps. Each sender keeps
- * its own counter. Seeded from the clock so a restarted sender does not
- * immediately reuse yesterday's numbers.
+ * its own counter. It starts at a random point, so a restarted sender, or a
+ * second process sending as the same terminal ID (the back-office and a test
+ * run both use TELLER01), does not reuse numbers the other just sent: the
+ * RRN is built from the STAN, and a reused RRN is a duplicate (94).
+ * (Clock seeding failed exactly that way: two processes started a second
+ * apart walked onto each other's numbers.)
  */
 export class StanCounter {
   private value: number;
-  constructor(seed = Math.floor(Date.now() / 1000) % 999999) {
+  constructor(seed = Math.floor(Math.random() * 999999)) {
     this.value = seed;
   }
   next(): string {

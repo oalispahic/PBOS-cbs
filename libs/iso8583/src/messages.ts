@@ -70,14 +70,18 @@ export const messages = {
     return cardFields(base('0220', s, capturedRrn).set(3, '000000').set(4, amountMinor).set(49, BAM), card);
   },
 
-  /** 0200 / 210000: teller cash deposit into field 103. */
-  deposit(s: Sender, account: string, amountMinor: number): IsoMessage {
-    return base('0200', s).set(3, '210000').set(4, amountMinor).set(49, BAM).set(103, account);
+  /** 0200 / 210000: teller cash deposit into field 103; memo = the reason the customer sees. */
+  deposit(s: Sender, account: string, amountMinor: number, memo?: string): IsoMessage {
+    const m = base('0200', s).set(3, '210000').set(4, amountMinor).set(49, BAM).set(103, account);
+    if (memo) m.set(48, kv({ MEMO: memo.slice(0, 100) }));
+    return m;
   },
 
-  /** 0200 / 010000: teller cash withdrawal from field 102. */
-  withdrawal(s: Sender, account: string, amountMinor: number): IsoMessage {
-    return base('0200', s).set(3, '010000').set(4, amountMinor).set(49, BAM).set(102, account);
+  /** 0200 / 010000: teller cash withdrawal from field 102; memo = the reason the customer sees. */
+  withdrawal(s: Sender, account: string, amountMinor: number, memo?: string): IsoMessage {
+    const m = base('0200', s).set(3, '010000').set(4, amountMinor).set(49, BAM).set(102, account);
+    if (memo) m.set(48, kv({ MEMO: memo.slice(0, 100) }));
+    return m;
   },
 
   /** 0200 / 400000: account transfer 102 -> 103. */
@@ -129,4 +133,14 @@ export const ADMIN = {
   CARD_STATUS: '940000',
   REGISTER_TERMINAL: '950000',
   RECONCILE: '960000',
+  INSTALL_BANK: '900000',
+  SCRAP_BANK: '909000',
+  SIGN_ON: '990000',
+  SIGN_OFF: '991000',
+  STATUS: '992000',
+  TERMINAL_CONTROL: '993000',
+  AUTH_SWITCH: '994000',
+  LOG_LEVEL: '995000',
+  OPERATORS: '997000',
+  SET_PARAMETER: '998000',
 } as const;

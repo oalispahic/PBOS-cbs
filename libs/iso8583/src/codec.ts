@@ -40,8 +40,18 @@ export function maskPan(pan: string): string {
   return p.slice(0, 6) + '*'.repeat(p.length - 10) + p.slice(-4);
 }
 
+/** Field 48 may carry an operator password (PWD=) or session token (SES=). */
+export function maskSecrets48(value: string): string {
+  return value.split(';').map((p) => {
+    const i = p.indexOf('=');
+    const key = i > 0 ? p.slice(0, i).trim().toUpperCase() : '';
+    return key === 'PWD' || key === 'SES' ? `${p.slice(0, i + 1)}****` : p;
+  }).join(';');
+}
+
 export function maskedValue(n: number, value: string): string {
-  return fieldSpecs[String(n)]?.sensitive ? maskPan(value) : value;
+  if (fieldSpecs[String(n)]?.sensitive) return maskPan(value);
+  return n === 48 ? maskSecrets48(value) : value;
 }
 
 export class IsoMessage {

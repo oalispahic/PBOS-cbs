@@ -23,7 +23,17 @@
     "930000": { "name": "Issue card",            "mti": ["0600"],          "terminalClass": "BACKOFFICE" },
     "940000": { "name": "Change card status",    "mti": ["0600"],          "terminalClass": "BACKOFFICE" },
     "950000": { "name": "Register terminal",     "mti": ["0600"],          "terminalClass": "BACKOFFICE" },
-    "960000": { "name": "Run reconciliation",    "mti": ["0600"],          "terminalClass": "BACKOFFICE" }
+    "960000": { "name": "Run reconciliation",    "mti": ["0600"],          "terminalClass": "BACKOFFICE" },
+    "900000": { "name": "Install bank (first-time setup)", "mti": ["0600"], "terminalClass": "BACKOFFICE|CONSOLE" },
+    "909000": { "name": "Scrap bank (danger zone)",        "mti": ["0600"], "terminalClass": "BACKOFFICE|CONSOLE" },
+    "990000": { "name": "Operator sign-on",                "mti": ["0600"], "terminalClass": "BACKOFFICE|CONSOLE" },
+    "991000": { "name": "Operator sign-off",               "mti": ["0600"], "terminalClass": "BACKOFFICE|CONSOLE" },
+    "992000": { "name": "System status",                   "mti": ["0600"], "terminalClass": "BACKOFFICE|CONSOLE" },
+    "993000": { "name": "Terminal control (open/close)",   "mti": ["0600"], "terminalClass": "BACKOFFICE|CONSOLE" },
+    "994000": { "name": "Authorization switch (stop/resume)", "mti": ["0600"], "terminalClass": "BACKOFFICE|CONSOLE" },
+    "995000": { "name": "CBS log level",                   "mti": ["0600"], "terminalClass": "BACKOFFICE|CONSOLE" },
+    "997000": { "name": "Operator maintenance",            "mti": ["0600"], "terminalClass": "BACKOFFICE|CONSOLE" },
+    "998000": { "name": "Set bank parameter",              "mti": ["0600"], "terminalClass": "BACKOFFICE|CONSOLE" }
   },
   "networkCodes": {
     "001": "Sign-on",
@@ -45,7 +55,9 @@
     "54": { "text": "Expired card",                          "action": "decline" },
     "57": { "text": "Transaction not permitted to cardholder","action": "decline" },
     "58": { "text": "Transaction not permitted to terminal", "action": "decline" },
+    "61": { "text": "Exceeds amount limit",                  "action": "decline" },
     "62": { "text": "Restricted card (blocked)",             "action": "decline" },
+    "63": { "text": "Security violation",                    "action": "decline" },
     "78": { "text": "Account not active",                    "action": "decline" },
     "91": { "text": "Issuer or switch inoperative",          "action": "retry" },
     "94": { "text": "Duplicate transmission",                "action": "decline" },

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { IsoMessage, IsoFormatError, FrameDecoder, encodeFrame, parseBalances, toMinor, formatMinor, makeRrn } from '../src/index.ts';
+import { IsoMessage, IsoFormatError, FrameDecoder, encodeFrame, parseBalances, toMinor, formatMinor, makeRrn, maskedValue } from '../src/index.ts';
 
 test('0800 echo packs to the same bytes as the Pascal CBS (classic 8220/0400 bitmap)', () => {
   const m = new IsoMessage('0800', { 7: '1216224420', 11: '42', 70: '301' });
@@ -45,4 +45,11 @@ test('helpers', () => {
     { type: 'ledger', minor: 8750 },
     { type: 'available', minor: -100 },
   ]);
+});
+
+test('secrets in field 48 are masked for logs and the UI', () => {
+  assert.equal(maskedValue(48, 'OPR=OMAR;PWD=hunter22;SES=0123abcd'), 'OPR=OMAR;PWD=****;SES=****');
+  assert.equal(maskedValue(48, 'FIRST=OMAR'), 'FIRST=OMAR');
+  const m = new IsoMessage('0600', { 3: '990000', 48: 'OPR=OMAR;PWD=hunter22' });
+  assert.equal(m.toObject().fields['48'], 'OPR=OMAR;PWD=****');
 });
