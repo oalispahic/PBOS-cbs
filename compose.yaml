@@ -6,6 +6,7 @@
 # Network exposure (the safe default):
 #   5000  gateway terminal channel   -> published, so Cardputers on your LAN can connect
 #   8090  back-office                -> 127.0.0.1 only; reach it via SSH tunnel or your reverse proxy
+#   8100  customer app (PBOS)        -> 127.0.0.1 only; point your Cloudflare Tunnel / reverse proxy at it
 #   7000  CBS, 8080 gateway HTTP     -> internal network only, never published
 #   5432  PostgreSQL                 -> 127.0.0.1 only (for psql / backups)
 
@@ -42,6 +43,7 @@ services:
       PGPASSWORD: ${POSTGRES_PASSWORD}
       CBS_DB_PASSWORD: ${CBS_DB_PASSWORD:?set CBS_DB_PASSWORD in .env}
       BACKOFFICE_DB_PASSWORD: ${BACKOFFICE_DB_PASSWORD:?set BACKOFFICE_DB_PASSWORD in .env}
+      IBANK_DB_PASSWORD: ${IBANK_DB_PASSWORD:?set IBANK_DB_PASSWORD in .env}
       MIGRATIONS_DIR: /db/migrations
     volumes:
       - ./db:/db:ro
@@ -49,6 +51,7 @@ services:
     restart: "no"
 
   cbs:
+    image: pbos-cbs
     build:
       context: .
       dockerfile: cbs/Dockerfile
@@ -60,9 +63,33 @@ services:
       CBS_DB_NAME: pbos
       CBS_DB_USER: pbos_cbs
       CBS_DB_PASSWORD: ${CBS_DB_PASSWORD}
+      CBS_DANGER_ZONE: ${CBS_DANGER_ZONE:-0}
     volumes:
       - journal:/var/lib/pbos/journal
     restart: unless-stopped
+
+  # The operator console (marex). Not started by "up": run it on demand with
+  #   ./deploy/marex            (or: docker compose run --rm console)
+  # It reaches the CBS over the internal network like a terminal, and reads
+  # the database with the read-only role, never the CBS's writer account.
+  console:
+    image: pbos-cbs
+    pull_policy: never
+    profiles: ["console"]
+    depends_on:
+      - cbs
+    environment:
+      MAREX_CBS_HOST: cbs
+      MAREX_CBS_PORT: "7000"
+      MAREX_DB_HOST: postgres
+      MAREX_DB_USER: pbos_backoffice
+      MAREX_DB_PASSWORD: ${BACKOFFICE_DB_PASSWORD}
+      MAREX_OPERATOR: ${MAREX_OPERATOR:-}
+      MAREX_PASSWORD: ${MAREX_PASSWORD:-}
+    entrypoint: ["marex"]
+    stdin_open: true
+    tty: true
+    restart: "no"
 
   gateway:
     build:
@@ -102,8 +129,32 @@ services:
       BACKOFFICE_DB_PASSWORD: ${BACKOFFICE_DB_PASSWORD}
       BACKOFFICE_USER: ${BACKOFFICE_USER:-admin}
       BACKOFFICE_PASSWORD: ${BACKOFFICE_PASSWORD:?set BACKOFFICE_PASSWORD in .env}
+      IBANK_INTERNAL_URL: http://ibank:8101
+      IBANK_INTERNAL_TOKEN: ${IBANK_INTERNAL_TOKEN:?set IBANK_INTERNAL_TOKEN in .env}
     ports:
       - "${BACKOFFICE_BIND:-127.0.0.1}:8090:8090"
+    restart: unless-stopped
+
+  # The customer channel: the PBOS app (installable web app) and its API.
+  # Talks ISO 8583 to the CBS as terminal IBANK001; reads only the customer
+  # views. 8101 (staff API for activation codes) stays on this network.
+  ibank:
+    build:
+      context: .
+      dockerfile: deploy/node.Dockerfile
+      args:
+        SERVICE: ibank
+    depends_on:
+      - cbs
+    environment:
+      CBS_HOST: cbs
+      CBS_PORT: "7000"
+      IBANK_DB_HOST: postgres
+      IBANK_DB_PASSWORD: ${IBANK_DB_PASSWORD}
+      IBANK_INTERNAL_TOKEN: ${IBANK_INTERNAL_TOKEN}
+      IBANK_COOKIE_SECURE: ${IBANK_COOKIE_SECURE:-1}
+    ports:
+      - "${IBANK_BIND:-127.0.0.1}:${IBANK_PORT:-8100}:8100"
     restart: unless-stopped
 
 volumes:

@@ -12,5 +12,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["libs/*/src", "libs/*/test", "gateway/src", "backoffice/src", "tools"]
+  "include": ["libs/*/src", "libs/*/test", "gateway/src", "backoffice/src", "ibank/src", "tools"]
 }

@@ -7,6 +7,7 @@
     "libs/iso8583",
     "gateway",
     "backoffice",
+    "ibank",
     "tools"
   ],
   "engines": {
@@ -17,7 +18,8 @@
     "test": "node --test libs/iso8583/test/*.test.ts",
     "test:e2e": "node --test --test-concurrency=1 tools/e2e/*.test.ts",
     "gateway": "node --env-file-if-exists=.env gateway/src/main.ts",
-    "backoffice": "node --env-file-if-exists=.env backoffice/src/main.ts"
+    "backoffice": "node --env-file-if-exists=.env backoffice/src/main.ts",
+    "ibank": "node --env-file-if-exists=.env ibank/src/main.ts"
   },
   "devDependencies": {
     "@types/express": "^5.0.0",

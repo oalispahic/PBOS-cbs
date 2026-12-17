@@ -1,4 +1,4 @@
-# One image recipe for the Node services (gateway, backoffice).
+# One image recipe for the Node services (gateway, backoffice, ibank).
 #   docker build -f deploy/node.Dockerfile --build-arg SERVICE=gateway .
 # Node runs the TypeScript sources directly (type stripping): no build step.
 
@@ -11,6 +11,7 @@ COPY package.json package-lock.json ./
 COPY libs/iso8583/package.json libs/iso8583/
 COPY gateway/package.json gateway/
 COPY backoffice/package.json backoffice/
+COPY ibank/package.json ibank/
 COPY tools/package.json tools/
 RUN npm ci --omit=dev --workspace "${SERVICE}" --no-audit --no-fund
 

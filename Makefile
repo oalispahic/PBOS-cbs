@@ -37,7 +37,7 @@ typecheck:
 # Against the compose stack: CBS is internal, so run the tests inside the network.
 e2e:
 	docker compose run --rm --no-deps -v "$$PWD/tools:/app/tools:ro" -e CBS_HOST=cbs -e GATEWAY_HOST=gateway -e GATEWAY_PORT=5000 \
-	  -e GATEWAY_HTTP=http://gateway:8080 --entrypoint sh backoffice \
+	  -e GATEWAY_HTTP=http://gateway:8080 -e IBANK_URL=http://ibank:8100 --entrypoint sh backoffice \
 	  -c "cd /app && node --test --test-concurrency=1 tools/e2e/*.test.ts"
 
 cbs:
