@@ -14,6 +14,9 @@ bank.get('/overview', async (_req, res) => {
   const [info] = await q(`
     SELECT b.bank_code, b.name, b.country, b.base_currency,
            (SELECT value FROM bank_parameters WHERE name = 'BUSINESS_DATE') AS business_date,
+           (SELECT value FROM bank_parameters WHERE name = 'BANK_STATUS') AS bank_status,
+           (SELECT value FROM bank_parameters WHERE name = 'AUTHORIZATION') AS authorization,
+           (SELECT value FROM bank_parameters WHERE name = 'AUTHORIZATION_REASON') AS authorization_reason,
            (SELECT count(*) FROM branches) AS branches,
            (SELECT count(*) FROM customers) AS customers,
            (SELECT count(*) FROM accounts WHERE account_class = 'CUSTOMER') AS customer_accounts,
@@ -146,4 +149,34 @@ bank.get('/messages', async (req, res) => {
            response_code, fields, processing_trace, elapsed_us, transaction_id
       FROM message_log ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
      ORDER BY message_id DESC LIMIT ${limit}`, params));
+});
+
+// Bank parameters, operators and the audit log (installation and administration).
+bank.get('/parameters', async (_req, res) => {
+  res.json(await q(`SELECT name, value, updated_at FROM bank_parameters ORDER BY name`));
+});
+
+bank.get('/operators', async (_req, res) => {
+  res.json(await q(`
+    SELECT o.operator_id, o.name, o.role, o.status, o.failed_attempts, o.created_at, o.last_signon_at,
+           (SELECT count(*) FROM operator_sessions s WHERE s.operator_id = o.operator_id AND s.ended_at IS NULL
+               AND s.last_used_at > now() - interval '60 minutes') AS sessions
+      FROM operators o ORDER BY o.operator_id`));
+});
+
+bank.get('/audit', async (req, res) => {
+  const limit = Math.min(Number(req.query.limit ?? 50) || 50, 500);
+  res.json(await q(`
+    SELECT audit_id, logged_at, business_date, operator_id, terminal_id, mti, processing_code, action, detail, response_code
+      FROM audit_log ORDER BY audit_id DESC LIMIT $1`, [limit]));
+});
+
+// Who has the PBOS app (customer channel): devices and activation codes.
+bank.get('/ibank/:cif', async (req, res) => {
+  const cif = String(req.params.cif).replace(/\D/g, '').padStart(8, '0');
+  const devices = await q(`SELECT device_id, name, status, failed_attempts, enrolled_at, last_login_at, expires_at
+                             FROM ibank.devices WHERE cif = $1 ORDER BY enrolled_at DESC`, [cif]).catch(() => []);
+  const codes = await q(`SELECT issued_by, issued_at, expires_at, used_at, revoked_at FROM ibank.activation_codes
+                          WHERE cif = $1 ORDER BY issued_at DESC LIMIT 5`, [cif]).catch(() => []);
+  res.json({ devices, codes });
 });

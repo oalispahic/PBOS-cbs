@@ -23,7 +23,22 @@ export const config = {
   gatewayTerminalPort: Number(env('GATEWAY_TERMINAL_PORT', '5000')),
   gatewayUrl: env('GATEWAY_URL', 'http://127.0.0.1:8080'),
   acquirerId: env('BACKOFFICE_ACQUIRER_ID', '2'),
+  ibankInternalUrl: env('IBANK_INTERNAL_URL', 'http://127.0.0.1:8101'),
+  ibankInternalToken: env('IBANK_INTERNAL_TOKEN', ''),
 };
+
+/** The customer channel's staff API (activation codes, device sign-out). */
+export async function ibank(path: string, body?: unknown): Promise<any> {
+  const r = await fetch(`${config.ibankInternalUrl}/internal${path}`, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${config.ibankInternalToken}` },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(4000),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error ?? `customer app service answered ${r.status}`);
+  return data;
+}
 
 export const db = new pg.Pool({
   host: env('BACKOFFICE_DB_HOST', '127.0.0.1'),
@@ -125,6 +140,8 @@ export async function call(m: IsoMessage, via: 'cbs' | 'gateway' = 'cbs'): Promi
   const trace = await cbsTraceFor(m).catch(() => null);
   return {
     ...base,
+    // the wire view shows raw bytes, so a message carrying a password is not shown at all
+    ...(/(^|;)PWD=/.test(m.f(48)) ? { rawRequest: '(not shown: this request carries a password)' } : {}),
     ok: rc === '00',
     responseCode: rc,
     responseText: describeResponse(rc),

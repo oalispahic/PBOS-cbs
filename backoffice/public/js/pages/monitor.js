@@ -1,157 +1,141 @@
-import { h, api, panel, table, pill, rcPill, explain, ago, when, money } from '../lib.js';
+import { h, api, panel, note, table, led, word, rcWord, rcText, when, ago, money, hopsView } from '../lib.js';
 
-function nodeBox(name, role, c, extra) {
-  return h('div', { class: `node ${c?.status?.toLowerCase() ?? 'unknown'}` },
-    h('div', { class: 'node-top' }, h('strong', {}, name), pill(c?.status ?? '?')),
-    h('div', { class: 'node-role' }, role),
-    c?.latencyMs !== null && c?.latencyMs !== undefined ? h('div', { class: 'node-lat mono' }, `${c.latencyMs} ms`) : null,
-    h('div', { class: 'node-detail' }, c?.detail ?? ''),
-    extra ?? null);
-}
+// SYSTEM.MONITOR: every component checked on its own, every link, traffic.
+export async function monitorPage({ onCleanup, setKeys }) {
+  const auto = h('input', { type: 'checkbox', checked: true, id: 'mon-auto' });
+  const stamp = h('span', { class: 'mono' });
+  const body = h('div', { class: 'stack' });
+  let selected = null;
 
-function link(label, up) {
-  return h('div', { class: `link ${up ? 'up' : 'down'}` }, h('div', { class: 'link-line' }), h('div', { class: 'link-label' }, label), h('div', { class: 'link-state' }, up ? 'connected' : 'BROKEN'));
-}
+  const link = (from, to, proto, up) => ({ from, to, proto, state: up ? 'CONNECTED' : 'BROKEN' });
 
-function flowChart(flow) {
-  if (!flow.length) return h('div', { class: 'empty' }, 'No messages in the last 30 minutes.');
-  const max = Math.max(1, ...flow.map((f) => f.requests));
-  const w = 600;
-  const barW = Math.max(4, Math.floor(w / 30) - 3);
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('viewBox', `0 0 ${w} 110`);
-  svg.setAttribute('class', 'flow');
-  const now = Date.now();
-  for (const f of flow) {
-    const minutesAgo = Math.round((now - new Date(f.minute).getTime()) / 60000);
-    const x = w - (minutesAgo + 1) * (barW + 3);
-    const ok = (f.approved / max) * 90;
-    const bad = (f.declined / max) * 90;
-    for (const [y, hgt, cls] of [[100 - ok, ok, 'ok'], [100 - ok - bad, bad, 'bad']]) {
-      if (hgt <= 0) continue;
-      const r = document.createElementNS(ns, 'rect');
-      r.setAttribute('x', x); r.setAttribute('y', y); r.setAttribute('width', barW); r.setAttribute('height', hgt); r.setAttribute('class', cls);
-      const t = document.createElementNS(ns, 'title');
-      t.textContent = `${when(f.minute)}: ${f.requests} requests, ${f.approved} approved, ${f.declined} not approved`;
-      r.append(t);
-      svg.append(r);
+  function flow(f) {
+    const byMin = new Map(f.map((x) => [Math.round((Date.now() - new Date(x.minute).getTime()) / 60000), x]));
+    const max = Math.max(1, ...f.map((x) => x.requests));
+    const cols = [];
+    for (let i = 29; i >= 0; i--) {
+      const x = byMin.get(i);
+      cols.push(h('div', { class: 'col', title: x ? `${when(x.minute)}: ${x.approved} approved, ${x.declined} not approved` : '' },
+        x?.approved ? h('div', { class: 'a', style: { height: `${(x.approved / max) * 100}%` } }) : null,
+        x?.declined ? h('div', { class: 'd', style: { height: `${(x.declined / max) * 100}%` } }) : null));
     }
+    return [
+      h('div', { class: 'flow', role: 'img', 'aria-label': `Messages per minute over the last 30 minutes: ${f.reduce((s, x) => s + x.requests, 0)} in total` }, cols),
+      h('div', { class: 'legend' }, h('span', { class: 'mono' }, '−30 min'),
+        h('span', {}, h('span', { class: 'sw', style: { background: '#2E7D3E' } }), 'approved  ', h('span', { class: 'sw', style: { background: 'var(--neg)' } }), 'not approved'),
+        h('span', { class: 'mono' }, 'now')),
+    ];
   }
-  return h('div', {}, svg, h('div', { class: 'legend' }, h('span', { class: 'sw ok' }), 'approved ', h('span', { class: 'sw bad' }), 'not approved · one bar per minute, last 30 minutes'));
-}
-
-export async function monitorPage({ onCleanup }) {
-  const root = h('div', { class: 'page' });
-  const mapEl = h('div');
-  const bodyEl = h('div');
-  const exchangesEl = h('div');
-  const stamp = h('span', { class: 'muted' });
-  let selectedExchange = null;
 
   async function refresh() {
     let m;
     try {
       m = await api.get('/monitor');
     } catch (err) {
-      mapEl.replaceChildren(h('div', { class: 'error-box' }, `Back-office API unreachable: ${err.message}`));
+      body.replaceChildren(h('div', { class: 'error' }, `E-503 Back-office API unreachable: ${err.message}`));
       return;
     }
     const c = m.components;
     const gw = c.gateway.data;
-    const boLinks = c.backoffice.data;
-    stamp.textContent = `checked ${new Date(m.checkedAt).toLocaleTimeString()}`;
+    const bo = c.backoffice.data;
+    stamp.textContent = new Date(m.checkedAt).toTimeString().slice(0, 8);
+    const comps = [
+      { name: 'POS terminals', role: 'edge devices (Cardputer)', status: gw?.terminals?.length ? 'UP' : 'DEGRADED', latencyMs: null, detail: gw ? `${gw.terminals.length} connected to the terminal channel` : 'unknown: gateway unreachable' },
+      { name: 'Gateway', role: 'integration layer (Node)', ...c.gateway, detail: `${c.gateway.detail ?? ''}${gw ? ` · SAF pending ${gw.saf.filter((s) => s.state === 'pending').length} · timeouts ${gw.cbsLink.timeouts}` : ''}` },
+      { name: 'CBS', role: 'core banking (Pascal)', ...c.cbs },
+      { name: 'PostgreSQL', role: 'ledger & static data', ...c.database },
+      { name: 'Back-office', role: 'this application (Node)', ...c.backoffice, detail: `${c.backoffice.detail ?? ''} · playground link ${bo.gatewayTerminalLink.connected ? 'up' : 'down'}` },
+    ];
+    const links = [
+      link('POS terminals', 'Gateway', `ISO 8583 / TCP${gw?.config?.tls ? ' + TLS' : ''}`, Boolean(gw)),
+      link('Gateway', 'CBS', 'ISO 8583 / TCP', gw?.cbsLink?.connected),
+      link('CBS', 'PostgreSQL', 'SQL (pbos_cbs)', c.cbs.status === 'UP'),
+      link('Back-office', 'CBS', 'ISO 8583 / TCP', bo.cbsLink.connected),
+      link('Back-office', 'PostgreSQL', 'SQL read-only', c.database.status === 'UP'),
+    ];
+    let ex = [];
+    let exErr = null;
+    try { ex = await api.get('/monitor/gateway/exchanges?limit=25'); } catch (err) { exErr = err.message; }
+    const x = ex.find((e) => e.id === selected);
 
-    mapEl.replaceChildren(
-      h('div', { class: 'sysmap' },
-        h('div', { class: 'map-row' },
-          nodeBox('POS terminals', 'edge devices (Cardputer)', { status: gw?.terminals?.length ? 'UP' : 'DEGRADED', detail: gw ? `${gw.terminals.length} connected to the terminal channel` : 'unknown: gateway unreachable', latencyMs: null }),
-          link('ISO 8583 / TCP' + (gw?.config?.tls ? ' + TLS' : ''), Boolean(gw)),
-          nodeBox('Gateway', 'integration layer (Node)', c.gateway, gw ? h('div', { class: 'node-extra' }, `SAF pending: ${gw.saf.filter((s) => s.state === 'pending').length} · timeouts: ${gw.cbsLink.timeouts}`) : null),
-          link('ISO 8583 / TCP', gw?.cbsLink?.connected),
-          nodeBox('CBS', 'core banking (Pascal)', c.cbs),
-          link('SQL (pbos_cbs)', c.cbs.status === 'UP'),
-          nodeBox('PostgreSQL', 'ledger & static data', c.database)),
-        h('div', { class: 'map-row second' },
-          h('div', { class: 'spacer' }), h('div', { class: 'spacer link' }),
-          nodeBox('Back-office', 'this app (Node)', c.backoffice, h('div', { class: 'node-extra' }, `playground link: ${boLinks.gatewayTerminalLink.connected ? 'up' : 'down'}`)),
-          link('ISO 8583 / TCP', boLinks.cbsLink.connected),
-          h('div', { class: 'node ghost' }, h('div', { class: 'node-role' }, '↑ same CBS')),
-          link('SQL read-only', c.database.status === 'UP'),
-          h('div', { class: 'node ghost' }, h('div', { class: 'node-role' }, '↑ same database')))),
-      explain('Every box is checked independently: the CBS with a real 0800 echo (which also proves its database works), the gateway over HTTP, PostgreSQL with a query that lists which components hold a connection. If a payment fails, follow the arrows left to right: the first red box or BROKEN link is where it died.'));
-
-    bodyEl.replaceChildren(
-      h('div', { class: 'grid-2' },
-        panel('Message flow', flowChart(m.flow)),
-        panel('Response codes, last 24h', table([
-          { label: 'RC', render: (r) => rcPill(r.response_code) },
-          { label: 'Count', key: 'count', align: 'right' },
-        ], m.responseCodes, { empty: 'No responses yet.' }))),
-      h('div', { class: 'grid-2' },
-        panel('Traffic by channel, last 24h', table([
+    body.replaceChildren(
+      panel('Components', table([
+        { label: 'Component', key: 'name' },
+        { label: 'Role', key: 'role' },
+        { label: 'Status', render: (r) => led(r.status) },
+        { label: 'Latency', n: true, render: (r) => (r.latencyMs !== null && r.latencyMs !== undefined ? h('span', { class: 'mono' }, `${r.latencyMs} ms`) : '') },
+        { label: 'Detail', wrap: true, render: (r) => r.detail ?? '' },
+      ], comps)),
+      h('div', { class: 'cols' },
+        panel('Links', [
+          table([
+            { label: 'From', key: 'from' }, { label: 'To', key: 'to' }, { label: 'Protocol', key: 'proto' },
+            { label: 'State', render: (r) => word(r.state) },
+          ], links),
+          note('If a payment fails, read the links top to bottom: the first one not CONNECTED is where it died. The CBS is checked with a real 0800 echo, which also proves its database works.'),
+        ]),
+        panel('Message flow — one bar per minute, last 30 min', flow(m.flow))),
+      h('div', { class: 'cols' },
+        panel('Traffic by channel, last 24 h', table([
           { label: 'Channel', key: 'channel' },
-          { label: 'Acquirer (f32)', key: 'acquirer_id' },
-          { label: 'Messages', key: 'messages', align: 'right' },
-          { label: 'Not approved', key: 'not_approved', align: 'right' },
-          { label: 'Avg time in CBS', align: 'right', render: (r) => (r.avg_cbs_ms !== null ? `${r.avg_cbs_ms} ms` : '') },
-        ], m.byChannel)),
+          { label: 'Acq. F32', n: true, key: 'acquirer_id' },
+          { label: 'Messages', n: true, render: (r) => h('span', { class: 'mono' }, r.messages) },
+          { label: 'Declined', n: true, render: (r) => h('span', { class: `mono ${Number(r.not_approved) ? 'neg' : ''}` }, r.not_approved) },
+          { label: 'Avg in CBS', n: true, render: (r) => (r.avg_cbs_ms !== null ? h('span', { class: 'mono' }, `${r.avg_cbs_ms} ms`) : '') },
+        ], m.byChannel, { empty: 'No traffic in the last 24 hours.' })),
+        panel('Response codes, last 24 h', table([
+          { label: 'RC', render: (r) => h('span', { class: `mono ${r.response_code === '00' ? '' : 'neg'}` }, r.response_code ?? '--') },
+          { label: 'Meaning', render: (r) => rcText(r.response_code) },
+          { label: 'Count', n: true, render: (r) => h('span', { class: 'mono' }, r.count) },
+        ], m.responseCodes, { empty: 'No responses yet.' }))),
+      h('div', { class: 'cols' },
         panel('Terminals', table([
-          { label: 'Terminal', key: 'terminal_id' },
+          { label: 'Terminal', mono: true, key: 'terminal_id' },
           { label: 'Class', key: 'terminal_class' },
-          { label: 'Status', render: (t) => pill(t.status) },
-          { label: 'Signed on', render: (t) => (t.signed_on ? 'yes' : 'no') },
+          { label: 'Status', render: (t) => word(t.status) },
+          { label: 'Signed on', render: (t) => (t.signed_on ? word('YES') : 'NO') },
           { label: 'Last seen', render: (t) => ago(t.last_seen_at) },
-          { label: 'Offline limit', align: 'right', render: (t) => money(t.offline_limit) },
-        ], m.terminals))),
-      gw ? panel('Gateway store-and-forward (timeout reversals)', table([
-        { label: 'Queued', render: (s) => when(s.createdAt) },
-        { label: 'Terminal', key: 'terminalId' },
-        { label: 'Original RRN', render: (s) => h('span', { class: 'mono' }, s.originalRrn) },
-        { label: 'Amount', align: 'right', render: (s) => money(s.amount) },
-        { label: 'Reason', key: 'reason' },
-        { label: 'Attempts', key: 'attempts', align: 'right' },
-        { label: 'Last result', key: 'lastResult' },
-        { label: 'State', render: (s) => pill(s.state) },
-      ], gw.saf, { empty: 'Empty. A reversal appears here when the gateway gives up waiting for the CBS (try the "Lost response" scenario in the Playground).' })) : null,
+          { label: 'Off. limit', n: true, render: (t) => h('span', { class: 'mono' }, money(t.offline_limit)) },
+        ], m.terminals)),
+        h('div', { class: 'stack' },
+          panel('Gateway exchanges (terminal channel)', [
+            exErr ? h('div', { class: 'error' }, exErr) : table([
+              { label: 'Time', render: (e) => when(e.startedAt) },
+              { label: 'Terminal', mono: true, key: 'terminalId' },
+              { label: 'MTI', mono: true, key: 'mti' },
+              { label: 'STAN', mono: true, key: 'stan' },
+              { label: 'Outcome', render: (e) => word(e.outcome) },
+              { label: 'RC', render: (e) => e.responseCode ?? '' },
+              { label: 'Total', n: true, render: (e) => h('span', { class: 'mono' }, `${e.totalMs} ms`) },
+            ], ex, { empty: 'No terminal traffic yet.', isSel: (e) => e.id === selected, onRow: (e) => { selected = e.id; refresh(); } }),
+            x ? hopsView(x.hops) : ex.length ? h('span', {}, 'Select a row to see its hop-by-hop timeline.') : null,
+          ]),
+          panel('Store-and-forward queue (timeout reversals)', gw?.saf?.length ? table([
+            { label: 'Queued', render: (s) => when(s.createdAt) },
+            { label: 'Terminal', mono: true, key: 'terminalId' },
+            { label: 'Original RRN', mono: true, key: 'originalRrn' },
+            { label: 'Amount', n: true, render: (s) => h('span', { class: 'mono' }, money(s.amount)) },
+            { label: 'Tries', n: true, key: 'attempts' },
+            { label: 'Last result', key: 'lastResult' },
+            { label: 'State', render: (s) => word(s.state) },
+          ], gw.saf) : h('div', { class: 'empty' }, 'Empty. A reversal appears here when the gateway gives up waiting for the CBS.')))),
       panel('Database sessions', table([
         { label: 'Application', key: 'application_name' },
         { label: 'Role', key: 'usename' },
         { label: 'State', render: (s) => s.state ?? 'hidden' },
         { label: 'Connected since', render: (s) => when(s.backend_start) },
       ], c.database.data?.sessions ?? [], { empty: 'No PBOS sessions visible.' })));
-
-    try {
-      const ex = await api.get('/monitor/gateway/exchanges?limit=25');
-      exchangesEl.replaceChildren(
-        table([
-          { label: 'Time', render: (x) => when(x.startedAt) },
-          { label: 'Terminal', key: 'terminalId' },
-          { label: 'MTI', render: (x) => h('span', { class: 'mono' }, x.mti) },
-          { label: 'STAN', render: (x) => h('span', { class: 'mono' }, x.stan) },
-          { label: 'Outcome', render: (x) => pill(x.outcome) },
-          { label: 'RC', render: (x) => rcPill(x.responseCode) },
-          { label: 'In CBS + network', align: 'right', render: (x) => (x.cbsMs !== null ? `${x.cbsMs} ms` : '') },
-          { label: 'Total', align: 'right', render: (x) => `${x.totalMs} ms` },
-        ], ex, { empty: 'No terminal traffic yet.', onRow: (x) => { selectedExchange = x.id; refresh(); }, rowClass: (x) => (x.id === selectedExchange ? 'selected' : '') }),
-        (() => {
-          const x = ex.find((e) => e.id === selectedExchange);
-          if (!x) return h('p', { class: 'sub' }, 'Click a row to see its hop-by-hop timeline.');
-          return h('ol', { class: 'hops' }, x.hops.map((s) => h('li', {}, h('span', { class: 'hop-t mono' }, `+${s.atMs} ms`), h('span', { class: 'hop-name' }, s.hop), h('span', { class: 'hop-detail' }, s.detail))));
-        })());
-    } catch (err) {
-      exchangesEl.replaceChildren(h('div', { class: 'error-box' }, err.message));
-    }
   }
 
   await refresh();
-  const timer = setInterval(refresh, 3000);
+  const timer = setInterval(() => { if (auto.checked) refresh(); }, 3000);
   onCleanup(() => clearInterval(timer));
+  setKeys([{ key: 'F5', label: 'Refresh', run: () => refresh() }]);
 
-  root.append(
-    h('div', { class: 'page-head' }, h('h1', {}, 'System monitor'), h('p', { class: 'sub' }, 'Live view of every component and link. Refreshes every 3 seconds. ', stamp)),
-    mapEl,
-    panel('Gateway exchanges (terminal channel)', exchangesEl, { subtitle: 'What the gateway saw, with timings for each hop.', actions: [h('a', { class: 'btn ghost', href: '/api/monitor/gateway/metrics', target: '_blank' }, 'Prometheus metrics')] }),
-    bodyEl);
-  return root;
+  return h('div', { class: 'stack' },
+    h('div', { class: 'toolbar' },
+      h('label', { class: 'chk', for: 'mon-auto' }, auto, ' Auto refresh every 3 s'),
+      h('span', {}, 'Last check ', stamp),
+      h('span', { class: 'end' }, h('a', { class: 'btn', href: '/api/monitor/gateway/metrics', target: '_blank' }, 'Prometheus…'), h('button', { class: 'btn primary', type: 'button', onclick: () => refresh() }, 'Refresh now'))),
+    body);
 }

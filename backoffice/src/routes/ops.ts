@@ -5,7 +5,7 @@
 
 import { Router, type Request, type Response } from 'express';
 import { messages, ADMIN, toMinor, IsoMessage } from '@pbos/iso8583';
-import { call, channels, q } from '../core.ts';
+import { call, channels, q, ibank, config } from '../core.ts';
 
 export const ops = Router();
 
@@ -65,12 +65,12 @@ ops.post('/terminal', op((b) => {
 
 ops.post('/deposit', op((b) => {
   need(b, 'account', 'amount');
-  return messages.deposit(channels.teller, b.account, toMinor(b.amount));
+  return messages.deposit(channels.teller, b.account, toMinor(b.amount), b.memo?.trim());
 }));
 
 ops.post('/withdrawal', op((b) => {
   need(b, 'account', 'amount');
-  return messages.withdrawal(channels.teller, b.account, toMinor(b.amount));
+  return messages.withdrawal(channels.teller, b.account, toMinor(b.amount), b.memo?.trim());
 }));
 
 ops.post('/transfer', op((b) => {
@@ -78,7 +78,7 @@ ops.post('/transfer', op((b) => {
   // Transfers out of GL (internal) accounts are a back-office privilege;
   // customer-to-customer transfers go through the online channel.
   const ch = b.from.startsWith('GL') || b.to.startsWith('GL') ? channels.backoffice : channels.online;
-  return messages.transfer(ch, b.from, b.to, toMinor(b.amount), b.memo);
+  return messages.transfer(ch, b.from, b.to, toMinor(b.amount), b.memo?.trim());
 }));
 
 ops.post('/balance', op((b) => {
@@ -105,3 +105,82 @@ ops.post('/reversal', op(async (b) => {
 ops.post('/reconcile', op(() => messages.admin(channels.backoffice, ADMIN.RECONCILE, {})));
 
 ops.post('/echo', op(() => messages.echo(channels.backoffice)));
+
+// ---------------------------------------------------------------------------
+// Installation, administration and the danger zone (0600 / 9x0000). The
+// back-office channel (BACKOFF1) acts with ADMIN rights: its users already
+// passed the back-office login. Its actions are audited as "(web)".
+// ---------------------------------------------------------------------------
+
+ops.post('/setup', op((b) => {
+  need(b, 'bankName', 'bankCode', 'country', 'branchCode', 'branchName', 'cardBin', 'operatorId', 'password');
+  if (b.password !== b.password2) throw new Error('the two passwords do not match');
+  return messages.admin(channels.backoffice, ADMIN.INSTALL_BANK, {
+    f48: {
+      BANK_NAME: b.bankName, BANK_CODE: b.bankCode, COUNTRY: b.country, BRANCH_CODE: b.branchCode,
+      BRANCH_NAME: b.branchName, BUSINESS_DATE: b.businessDate, CARD_BIN: b.cardBin,
+      CARD_VALIDITY_MONTHS: b.cardValidityMonths,
+      CARD_TXN_LIMIT: b.cardTxnLimit ? toMinor(b.cardTxnLimit) : 0,
+      DEFAULT_OFFLINE_LIMIT: b.defaultOfflineLimit ? toMinor(b.defaultOfflineLimit) : undefined,
+      OPR: b.operatorId.toUpperCase(), OPR_NAME: b.operatorName, PWD: b.password,
+    },
+  });
+}));
+
+ops.post('/scrap', op((b) => {
+  need(b, 'confirm');
+  return messages.admin(channels.backoffice, ADMIN.SCRAP_BANK, { f48: { CONFIRM: b.confirm } });
+}));
+
+ops.post('/status', op(() => messages.admin(channels.backoffice, ADMIN.STATUS, {})));
+
+ops.post('/auth-switch', op((b) => {
+  need(b, 'mode');
+  return messages.admin(channels.backoffice, ADMIN.AUTH_SWITCH, { f48: { MODE: b.mode, REASON: b.reason } });
+}));
+
+ops.post('/terminal-control', op((b) => {
+  need(b, 'terminalId', 'action');
+  return messages.admin(channels.backoffice, ADMIN.TERMINAL_CONTROL, { f48: { TID: b.terminalId.toUpperCase(), ACTION: b.action, REASON: b.reason } });
+}));
+
+ops.post('/log-level', op((b) => {
+  need(b, 'level');
+  return messages.admin(channels.backoffice, ADMIN.LOG_LEVEL, { f48: { LEVEL: b.level } });
+}));
+
+ops.post('/parameter', op((b) => {
+  need(b, 'param', 'value');
+  const money = b.param === 'CARD_TXN_LIMIT' || b.param === 'DEFAULT_OFFLINE_LIMIT';
+  return messages.admin(channels.backoffice, ADMIN.SET_PARAMETER, { f48: { PARAM: b.param, VALUE: money ? toMinor(b.value) : b.value } });
+}));
+
+ops.post('/operator', op((b) => {
+  need(b, 'action', 'operatorId');
+  if ((b.action === 'ADD' || b.action === 'PASSWORD') && b.password !== b.password2) throw new Error('the two passwords do not match');
+  return messages.admin(channels.backoffice, ADMIN.OPERATORS, {
+    f48: { ACTION: b.action, OPR: b.operatorId.toUpperCase(), ROLE: b.role, NAME: b.name, PWD: b.password },
+  });
+}));
+
+// ---------------------------------------------------------------------------
+// The customer app (ibank channel): staff hand out activation codes and can
+// sign a device out. These go to the channel's internal API, not the CBS:
+// enrolment is the channel's business, money is the core's.
+// ---------------------------------------------------------------------------
+
+ops.post('/ibank/activation', async (req, res) => {
+  try {
+    res.json(await ibank('/activation-codes', { cif: req.body?.cif, issuedBy: `WEB:${config.user || 'admin'}` }));
+  } catch (err) {
+    res.status(502).json({ error: (err as Error).message });
+  }
+});
+
+ops.post('/ibank/devices/:id/revoke', async (req, res) => {
+  try {
+    res.json(await ibank(`/devices/${encodeURIComponent(req.params.id)}/revoke`, {}));
+  } catch (err) {
+    res.status(502).json({ error: (err as Error).message });
+  }
+});

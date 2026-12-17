@@ -36,8 +36,10 @@ playground.get('/terminals', async (_req, res) => {
 
 playground.get('/cards', async (_req, res) => {
   const rows = await q<{ pan: string }>(`
-    SELECT k.card_id, k.pan, k.uid, k.cardholder_name, k.expiry, k.status, a.account_number, COALESCE(b.posted_balance, 0) AS balance
+    SELECT k.card_id, k.pan, k.uid, k.cardholder_name, k.expiry, k.status, a.account_number, COALESCE(b.posted_balance, 0) AS balance,
+           c.cif, c.first_name, c.last_name
       FROM cards k JOIN accounts a ON a.account_id = k.account_id
+      LEFT JOIN customers c ON c.customer_id = a.customer_id
       LEFT JOIN account_balances b ON b.account_id = a.account_id
      ORDER BY k.card_id`);
   res.json(rows.map((r) => ({ ...r, pan: r.pan.slice(0, 6) + '******' + r.pan.slice(-4) })));
@@ -112,6 +114,11 @@ playground.post('/seed', async (_req, res) => {
   const [exists] = await q(`SELECT 1 FROM terminals WHERE terminal_id = 'POS00003'`);
   if (exists) return res.json({ seeded: false, log: ['Demo data already exists (terminal POS00003 is registered).'] });
   const log: string[] = [];
+  // the GL accounts carry the branch code chosen at installation
+  const gl = async (code: string) =>
+    (await q<{ account_number: string }>(`SELECT account_number FROM accounts WHERE account_class = 'GL' AND gl_code = $1 ORDER BY account_number LIMIT 1`, [code]))[0]?.account_number;
+  const capital = await gl('30001');
+  const vault = await gl('10001');
   try {
     const accounts: Record<string, string> = {};
     for (const name of ['OMAR', 'ADNAN', 'EMIR', 'ADEM']) {
@@ -121,15 +128,15 @@ playground.post('/seed', async (_req, res) => {
       accounts[name] = a.response!.fields['102'];
       const uid = randomBytes(4).toString('hex').toUpperCase();
       const k = await mustCall(messages.admin(channels.backoffice, ADMIN.ISSUE_CARD, { account: accounts[name], f48: { UID: uid } }));
-      await mustCall(messages.transfer(channels.backoffice, 'GL30001001', accounts[name], 10000, 'OPENING ALLOWANCE'));
-      log.push(`${name}: CIF ${cif}, account ${accounts[name]}, card ${k.response!.fields['2']} (UID ${uid}), opening allowance 100.00 BAM from GL30001001`);
+      await mustCall(messages.transfer(channels.backoffice, capital, accounts[name], 10000, 'OPENING ALLOWANCE'));
+      log.push(`${name}: CIF ${cif}, account ${accounts[name]}, card ${k.response!.fields['2']} (UID ${uid}), opening allowance 100.00 BAM from ${capital}`);
     }
     await mustCall(messages.admin(channels.backoffice, ADMIN.REGISTER_TERMINAL, {
       f48: { TID: 'POS00003', CLASS: 'POS', MERCHANT: 'DINNERTABLE', MERCHANT_NAME: 'DINNER TABLE', SETTLEMENT: accounts.ADNAN, OFFLINE_LIMIT: 2000, DESC: 'Cardputer at the dinner table' },
     }));
     log.push(`Merchant DINNERTABLE settles to Adnan's account; terminal POS00003 registered with a 20.00 BAM offline limit`);
     await mustCall(messages.deposit(channels.teller, accounts.EMIR, 2000));
-    log.push('Teller TELLER01 took 20.00 BAM cash from Emir (debit GL10001001 cash in vault, credit Emir)');
+    log.push(`Teller TELLER01 took 20.00 BAM cash from Emir (debit ${vault} cash in vault, credit Emir)`);
     res.json({ seeded: true, log });
   } catch (err) {
     res.status(500).json({ seeded: false, log: [...log, `FAILED: ${(err as Error).message}`] });
