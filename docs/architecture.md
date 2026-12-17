@@ -2,12 +2,13 @@
 
 This is the implemented version of the original design notes ("Miniature
 Bank / CBS Architecture"). Where the implementation chose differently, the
-reason is recorded in [adr/](adr/).
+reason is recorded in [adr/](adr/). For the step-by-step version, with every
+check, table and failure path, see [internals.md](internals.md).
 
 ## 1. Layers
 
 ```
-PRESENTATION   Cardputer POS (C, later) · Back-office web app
+PRESENTATION   Cardputer POS (C, later) · PBOS app for customers (PWA) · Back-office web app · Operator console (marex)
 INTEGRATION    Gateway: terminal channel (ISO 8583 / TCP + TLS), SOAP service channel (later)
 CORE BANKING   CBS (Free Pascal): the bank
 PERSISTENCE    PostgreSQL: ledger, transactions, static data, message log
@@ -16,6 +17,8 @@ PERSISTENCE    PostgreSQL: ledger, transactions, static data, message log
 | Component | Owns | Must never |
 |---|---|---|
 | **CBS** `cbs/` | Validation, authorization, posting, reversals, reconciliation, idempotency, the journal | Trust a caller's opinion about whether a payment is valid |
+| **Operator console** `cbs/src/console/` | Transaction codes for staff on the server: inquiries (read-only database role), every change as an ISO 8583 message under a signed-on operator, full-screen mode ([console.md](console.md)) | Write to the database, or decide anything the CBS should decide |
+| **Customer channel** `ibank/` | The PBOS app (installable web app) and its API: activation codes, device-bound PIN login, sessions; card actions as ISO 8583 from terminal IBANK001; reads through customer-only views ([customer-app.md](customer-app.md)) | Write financial data; show one customer another's rows |
 | **Gateway** `gateway/` | Terminal connections, channel policy, acquirer stamping, timeouts, timeout reversals (SAF), metrics | Decide whether a payment is valid; touch the database |
 | **Back-office** `backoffice/` | Staff UI, read-only reporting, turning staff actions into ISO messages, monitoring, the playground | Write to the database (its role is SELECT-only) |
 | **PostgreSQL** | Durable state and the last line of defence (append-only ledger, must-balance trigger) | Be written to by anything except the CBS |

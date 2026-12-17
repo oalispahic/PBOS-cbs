@@ -193,7 +193,8 @@ date. Transactions after the cut-off belong to the next business day. Every
 ledger entry carries the business date it was booked on (the "value date").
 
 **See it:** `bank_parameters.BUSINESS_DATE`, `ledger_entries.business_date`;
-the sidebar. The EOD batch itself is on the roadmap.
+the sidebar. The EOD batch itself is planned in
+[cobol-batch-plan.md](cobol-batch-plan.md).
 
 ## 13. Reconciliation
 

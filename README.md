@@ -35,28 +35,55 @@ server's localhost):
 ssh -L 8090:127.0.0.1:8090 you@your-server
 ```
 
-Browse to http://localhost:8090, log in with `BACKOFFICE_USER` /
-`BACKOFFICE_PASSWORD`, go to **Playground** and press **Create the demo bank**.
+Browse to http://localhost:8090 and log in with `BACKOFFICE_USER` /
+`BACKOFFICE_PASSWORD`. The first time, the back-office shows **Bank setup**:
+install the bank (name, codes, card BIN, limits, first administrator). Then
+go to **Playground** and press **Create the demo bank**.
+
+The operator console runs on the server itself:
+
+```bash
+./deploy/marex          # line mode;  ./deploy/marex -s  for the full-screen mode
+```
+
+Customers get the **PBOS app** (an installable web app) on port 8100: point a
+Cloudflare Tunnel at it and hand out activation codes from Bank structure.
+See [docs/customer-app.md](docs/customer-app.md).
+
+While experimenting, `CBS_DANGER_ZONE=1` in `.env` lets you scrap the bank
+and start again (Administration → Danger zone, or `SCRP` in the console).
 
 ## What is in the box
 
 | Path | What | Language |
 |---|---|---|
-| [`cbs/`](cbs/) | Core banking system: ISO 8583 server, validation, authorization, posting engine, reversals, reconciliation, journal | Free Pascal |
+| [`cbs/`](cbs/) | Core banking system: ISO 8583 server, validation, authorization, posting engine, reversals, reconciliation, journal, installation, operators and system control; and the operator console `marex` | Free Pascal |
 | [`db/`](db/) | PostgreSQL schema, ledger guards (append-only, must-balance), roles, static data, migration runner | SQL |
 | [`spec/iso8583/`](spec/iso8583/) | The message dialect: field definitions and code tables. **Loaded at runtime by every component.** | JSON |
 | [`gateway/`](gateway/) | Terminal channel, channel policy, hop timing, timeout reversals with store-and-forward, Prometheus metrics, chaos switches | TypeScript |
-| [`backoffice/`](backoffice/) | Staff dashboard: overview, bank structure, transactions, operations, system monitor, message log, playground | TypeScript + vanilla JS |
+| [`backoffice/`](backoffice/) | Staff dashboard: bank setup, overview, bank structure, transactions, operations, administration, system monitor, message log, playground | TypeScript + vanilla JS |
+| [`ibank/`](ibank/) | The PBOS app for customers (installable web app) and its channel service: activation, PIN login, sessions, card freeze, activity | TypeScript + vanilla JS |
+| [`deploy/`](deploy/) | `marex` (opens the console on the server), the bank setup file template, image recipes | Shell, INI |
 | [`libs/iso8583/`](libs/iso8583/) | Shared codec, framing, host link and message builders | TypeScript |
-| [`tools/e2e/`](tools/e2e/) | End-to-end banking scenarios against a running stack | TypeScript |
-| [`docs/`](docs/) | Architecture, banking primer, ISO 8583 dialect, POS integration, operations, decision records | Markdown |
+| [`tools/e2e/`](tools/e2e/) | End-to-end banking and administration scenarios against a running stack | TypeScript |
+| [`docs/`](docs/) | User guide, internals, architecture, banking primer, ISO 8583 dialect, POS integration, operations, COBOL batch plan, decision records | Markdown |
 
-## Learn the domain
+## Documentation
 
-Start with [docs/banking-primer.md](docs/banking-primer.md). Every concept in
-it points at the code and the dashboard page where you can see it working.
-Then [docs/architecture.md](docs/architecture.md) and
-[docs/iso8583.md](docs/iso8583.md).
+| Read | When you want to |
+|---|---|
+| [docs/user-guide.md](docs/user-guide.md) | use the back-office: every screen, everyday jobs, response codes, what to do when something fails |
+| [docs/customer-app.md](docs/customer-app.md) | understand and run the PBOS app for customers: architecture, login and sessions, giving a friend access |
+| [docs/console.md](docs/console.md) | use the operator console on the server: transaction codes, operators and roles, system control, installation, the danger zone, scripting |
+| [docs/banking-primer.md](docs/banking-primer.md) | learn the banking ideas; each one points at the code and the screen where you can see it |
+| [docs/architecture.md](docs/architecture.md) | get the big picture on one page |
+| [docs/internals.md](docs/internals.md) | understand exactly how it works: every process, step, table, and failure path |
+| [docs/iso8583.md](docs/iso8583.md) | read or write messages on the wire |
+| [docs/pos-integration.md](docs/pos-integration.md) | build the Cardputer POS |
+| [docs/server-setup.md](docs/server-setup.md) | put it on the server: what is exposed, Cloudflare Tunnel and Access, nginx, staff access, firewall traps, backups |
+| [docs/operations.md](docs/operations.md) | run, monitor, back up and upgrade it on the server |
+| [docs/cobol-batch-plan.md](docs/cobol-batch-plan.md) | see the plan for end of day and the COBOL batch |
+| [docs/roadmap.md](docs/roadmap.md), [docs/adr/](docs/adr/) | see what comes next and why things were decided |
 
 ## Development
 

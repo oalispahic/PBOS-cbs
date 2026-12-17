@@ -12,3 +12,4 @@ rewritten, only superseded.
 | [0004](0004-single-writer-cbs.md) | The CBS is the only writer |
 | [0005](0005-serial-processing.md) | The CBS processes one message at a time |
 | [0006](0006-cobol-batch-via-files.md) | COBOL batch talks to the bank through files |
+| [0007](0007-customer-channel.md) | A separate customer channel, as an installable web app |

@@ -18,3 +18,6 @@ those files and write report files. COBOL never touches the database.
   from.
 - Reports are as fresh as the last extract (end of day), which is how bank
   statements work anyway.
+
+The detailed plan, with record layouts, programs and phases, is
+[cobol-batch-plan.md](../cobol-batch-plan.md).
