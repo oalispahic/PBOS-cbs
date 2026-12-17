@@ -1,0 +1,638 @@
+// PBOS app: the customer side of the friend bank. Plain JS, no framework.
+//
+//   splash -> (this device enrolled? PIN pad : activation) -> app
+//   app    -> Home, Card, Activity; sheets for details (a drawer on desktop)
+//
+// Every call goes to /api on the same origin. The session lives in an
+// HttpOnly cookie; when the server says it ended (5 minutes idle, 30
+// minutes at most), the app shows the PIN pad again.
+
+const $ = (sel, el = document) => el.querySelector(sel);
+
+function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs ?? {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'style') Object.assign(el.style, v);
+    else if (k === 'html') el.innerHTML = v;
+    else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? '' : String(v));
+  }
+  for (const c of children.flat(Infinity)) {
+    if (c === null || c === undefined || c === false) continue;
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+
+// Icons from the design (24px grid, stroke).
+const P = {
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
+  up: '<path d="M7 17L17 7M9 7h8v8"/>', down: '<path d="M17 7L7 17M15 17H7V9"/>', plus: '<path d="M12 5v14M5 12h14"/>',
+  chev: '<path d="M9 6l6 6-6 6"/>',
+  nfc: '<path d="M8.5 8.5a5 5 0 0 1 0 7M12 6a8.5 8.5 0 0 1 0 12M15.5 3.5a12 12 0 0 1 0 17"/>',
+  flake: '<path d="M12 2v20M3.3 7l17.4 10M3.3 17L20.7 7"/><path d="M9.5 3.5L12 6l2.5-2.5M9.5 20.5L12 18l2.5 2.5"/>',
+  ban: '<circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/>',
+  copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/>',
+  bank: '<path d="M3 10l9-6 9 6M5 10v8M19 10v8M9 10v8M15 10v8M3 20h18"/>',
+  cal: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>',
+  home: '<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
+  card: '<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 10h19"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13"/><circle cx="3.5" cy="6" r="1"/><circle cx="3.5" cy="12" r="1"/><circle cx="3.5" cy="18" r="1"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>', warn: '<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18v.5"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  del: '<path d="M21 5H9l-6 7 6 7h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1z"/><path d="M17 9l-5 5M12 9l5 5"/>',
+  lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  phone: '<rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/>',
+  refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/>',
+};
+const icon = (name, size = 20) => h('span', { class: 'icn', style: { display: 'inline-grid' }, 'aria-hidden': 'true', html: `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${P[name]}</svg>` });
+
+// ---------------------------------------------------------------------------
+// State, API, formats
+// ---------------------------------------------------------------------------
+
+const S = { device: null, home: null, activity: null, tab: 'home', cardIx: 0, filter: 'all', search: '', locked: true };
+let idleTimer = null;
+
+class SessionEnded extends Error {}
+async function api(path, body) {
+  const r = await fetch(`/api${path}`, body === undefined ? { credentials: 'same-origin' } : {
+    method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-pbos-app': '1' }, body: JSON.stringify(body),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 401 && data.code === 'SESSION') throw new SessionEnded(data.error);
+  if (!r.ok) throw Object.assign(new Error(data.error ?? `Error ${r.status}`), { data, status: r.status });
+  return data;
+}
+
+const money = (minor) => (Math.abs(Number(minor)) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const signed = (minor) => `${Number(minor) < 0 ? '−' : '+'}${money(minor)}`;
+const iban = (n) => String(n ?? '').replace(/(.{4})/g, '$1 ').trim();
+const timeOf = (ts) => new Date(ts).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+function dayLabel(ts) {
+  const d = new Date(ts);
+  const today = new Date();
+  const y = new Date(); y.setDate(today.getDate() - 1);
+  const same = (a, b) => a.toDateString() === b.toDateString();
+  const long = d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long' });
+  return same(d, today) ? `Today · ${long}` : same(d, y) ? `Yesterday · ${long}` : d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+}
+function when(ts) {
+  const d = new Date(ts);
+  return d.toDateString() === new Date().toDateString() ? timeOf(ts) : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+}
+const greeting = () => { const hr = new Date().getHours(); return hr < 5 ? 'Good night' : hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening'; };
+const initials = (t) => String(t ?? '?').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase() || '?';
+
+function toast(text, ok = true) {
+  const t = $('#toast');
+  t.replaceChildren(icon(ok ? 'check' : 'warn', 18), h('span', {}, text));
+  t.classList.add('show');
+  clearTimeout(t._t);
+  t._t = setTimeout(() => t.classList.remove('show'), 2600);
+}
+
+// ---------------------------------------------------------------------------
+// Theme
+// ---------------------------------------------------------------------------
+
+function applyTheme(dark) {
+  document.body.classList.toggle('dark', dark);
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', dark ? '#000000' : '#F4F4F1');
+}
+const isDark = () => document.body.classList.contains('dark');
+function toggleTheme() {
+  applyTheme(!isDark());
+  localStorage.setItem('pbos-theme', isDark() ? 'dark' : 'light');
+  render();
+}
+const themeBtn = (extra = {}) => h('button', { class: 'ib', 'aria-label': isDark() ? 'Switch to light mode' : 'Switch to dark mode', onclick: toggleTheme, ...extra }, h('span', { class: 'themeic' }, icon(isDark() ? 'moon' : 'sun')));
+
+// ---------------------------------------------------------------------------
+// Gates: splash, PIN pad, activation
+// ---------------------------------------------------------------------------
+
+function gate(el) {
+  $('#gate').replaceChildren(el);
+  $('#gate').hidden = false;
+}
+function closeGate() {
+  $('#gate').hidden = true;
+  $('#gate').replaceChildren();
+}
+
+function splash(bankCode) {
+  gate(h('section', { class: 'gate splash', 'aria-label': 'PBOS is starting' },
+    h('div', { class: 'p7', 'aria-hidden': 'true' }, 'P7'),
+    h('div', { class: 'spl-in' }, h('div', { class: 'h', style: { fontSize: '78px', fontWeight: '800', lineHeight: '1', letterSpacing: '-.03em' } }, 'PBOS'), h('div', { style: { fontWeight: '600', marginTop: '10px' } }, 'friend bank, open source')),
+    h('div', { style: { position: 'absolute', left: '0', right: '0', bottom: '64px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px' } },
+      h('div', { class: 'bar' }, h('span', { class: 'barfill' })),
+      h('div', { style: { fontSize: '13px', fontWeight: '600' } }, `Connecting to bank ${bankCode ?? ''}…`))));
+}
+
+/** A PIN pad. onDone(pin) returns a promise; a rejected one shakes the dots. */
+function pinPad({ title, message, avatar, onDone, footer, length }) {
+  let pin = '';
+  let busy = false;
+  const msg = h('div', { class: 'mut', 'aria-live': 'polite' }, message);
+  const dots = h('div', { class: 'dots', role: 'status', 'aria-label': 'PIN entry' });
+  const draw = (cls = '') => dots.replaceChildren(...Array.from({ length }, (_, i) => h('span', { class: `dot ${i < pin.length ? (cls || 'on') : ''}` })));
+  draw();
+  async function press(d) {
+    if (busy) return;
+    if (d === 'del') pin = pin.slice(0, -1);
+    else if (pin.length < length) pin += d;
+    draw();
+    if (pin.length === length) {
+      busy = true;
+      msg.replaceChildren(h('span', { class: 'spin', style: { display: 'inline-block', verticalAlign: '-3px' } }));
+      try {
+        await onDone(pin);
+        draw('ok');
+      } catch (err) {
+        draw('bad');
+        dots.classList.add('shake');
+        setTimeout(() => { dots.classList.remove('shake'); pin = ''; draw(); }, 450);
+        msg.textContent = err.message;
+        msg.className = 'err';
+      } finally {
+        busy = false;
+      }
+    }
+  }
+  const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((k) => h('button', { class: 'key', onclick: () => press(k) }, k));
+  const onKey = (e) => {
+    if (!document.body.contains(dots)) { document.removeEventListener('keydown', onKey); return; }
+    if (/^\d$/.test(e.key)) press(e.key);
+    else if (e.key === 'Backspace') press('del');
+  };
+  document.addEventListener('keydown', onKey);
+  return h('section', { class: 'gate', 'aria-label': title },
+    h('div', { class: 'topbar', style: { padding: 'calc(18px + env(safe-area-inset-top)) 20px 0' } }, h('span', { class: 'h', style: { fontWeight: '800', fontSize: '24px' } }, 'PBOS'), themeBtn()),
+    h('div', { style: { flex: '1', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '12px', padding: '0 20px', textAlign: 'center' } },
+      avatar ? h('span', { class: 'av h', style: { width: '72px', height: '72px', fontSize: '24px', background: 'var(--accent)', color: 'var(--accent-ink)' } }, avatar) : null,
+      h('h1', { class: 'h', style: { fontSize: '28px', marginTop: '4px' } }, title), msg, dots),
+    h('div', { class: 'keypad' }, keys,
+      h('span'), h('button', { class: 'key', onclick: () => press('0') }, '0'),
+      h('button', { class: 'key ghost', 'aria-label': 'Delete last digit', onclick: () => press('del') }, icon('del', 26))),
+    footer ?? h('div', { style: { height: '24px' } }));
+}
+
+function showLogin(note) {
+  S.locked = true;
+  const d = S.device;
+  gate(pinPad({
+    title: `Welcome back, ${d.firstName}`, avatar: d.initials, length: d.pinLength,
+    message: note ?? 'Enter your PIN',
+    onDone: async (pin) => {
+      try {
+        await api('/login', { pin });
+      } catch (err) {
+        if (err.data?.code === 'LOCKED' || err.data?.code === 'REVOKED' || err.data?.code === 'EXPIRED') {
+          setTimeout(() => showActivation(err.message), 900);
+        }
+        throw err;
+      }
+      await enterApp();
+    },
+    footer: h('div', { style: { display: 'flex', justifyContent: 'space-between', padding: '4px 28px calc(24px + env(safe-area-inset-bottom))' } },
+      h('button', { class: 'lnk', onclick: () => info('Forgot your PIN?', 'For your safety the bank can’t tell you your PIN. Ask the bank for a new activation code, then set up this device again with a new PIN.', 'Set up again', () => showActivation()) }, 'Forgot PIN?'),
+      h('button', { class: 'lnk', onclick: () => info(`Not ${d.firstName}?`, 'This removes the PBOS login from this device. The owner can set it up again with a new activation code from the bank.', 'Remove from this device', async () => { await api('/device/forget', {}); S.device = { ...S.device, enrolled: false }; showActivation(); }) }, `Not ${d.firstName}?`)),
+  }));
+}
+
+function showActivation(note) {
+  S.locked = true;
+  const err = h('div', { class: 'err', role: 'alert' }, note ?? '');
+  const cif = h('input', { id: 'a-cif', inputmode: 'numeric', autocomplete: 'off', placeholder: '00000001', maxlength: '8' });
+  const code = h('input', { id: 'a-code', autocomplete: 'one-time-code', placeholder: 'ABCD-EFGH', maxlength: '9', style: { textTransform: 'uppercase', letterSpacing: '.08em' } });
+  const form = h('form', { style: { display: 'flex', flexDirection: 'column', gap: '16px', width: '100%', maxWidth: '380px' }, onsubmit: (e) => {
+    e.preventDefault();
+    if (!/^\d{1,8}$/.test(cif.value.trim()) || code.value.replace(/[^a-z0-9]/gi, '').length !== 8) { err.textContent = 'Enter your customer number and the 8-character code.'; return; }
+    choosePin(cif.value.trim(), code.value);
+  } },
+    h('label', { class: 'fld', for: 'a-cif' }, 'Customer number (CIF)', h('div', { class: 'fin' }, cif)),
+    h('label', { class: 'fld', for: 'a-code' }, 'Activation code', h('div', { class: 'fin' }, code)),
+    err,
+    h('button', { class: 'pill pri', type: 'submit', style: { width: '100%' } }, 'Continue'));
+  gate(h('section', { class: 'gate', 'aria-label': 'Set up PBOS' },
+    h('div', { class: 'topbar', style: { padding: 'calc(18px + env(safe-area-inset-top)) 20px 0' } }, h('span', { class: 'h', style: { fontWeight: '800', fontSize: '24px' } }, 'PBOS'), themeBtn()),
+    h('div', { style: { flex: '1', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '14px', padding: '0 20px' } },
+      h('span', { class: 'av', style: { width: '64px', height: '64px', background: 'var(--accent)', color: 'var(--accent-ink)' } }, icon('phone', 28)),
+      h('h1', { class: 'h', style: { fontSize: '28px', textAlign: 'center' } }, 'Set up PBOS on this device'),
+      h('p', { class: 'mut', style: { margin: '0 0 8px', textAlign: 'center', maxWidth: '380px' } }, 'The bank gave you an activation code. It works once, for 24 hours. Then you choose a PIN that only works on this device.'),
+      form)));
+  setTimeout(() => cif.focus(), 50);
+}
+
+function choosePin(cif, code) {
+  const len = S.device?.pinLength ?? 4;
+  gate(pinPad({
+    title: 'Choose a PIN', length: len, message: `${len} digits. Not your birthday, not 1234.`,
+    onDone: async (first) => {
+      gate(pinPad({
+        title: 'Repeat your PIN', length: len, message: 'Once more, to be sure',
+        onDone: async (second) => {
+          if (second !== first) { setTimeout(() => choosePin(cif, code), 900); throw new Error('The PINs didn’t match. Start again.'); }
+          try {
+            await api('/activate', { cif, code, pin: first, deviceName: deviceName() });
+          } catch (err) {
+            setTimeout(() => showActivation(err.message), 900);
+            throw err;
+          }
+          S.device = await api('/device');
+          await enterApp();
+          toast('This device is set up');
+        },
+      }));
+    },
+  }));
+}
+function deviceName() {
+  const ua = navigator.userAgent;
+  const os = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : 'Linux';
+  const br = /Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : /Firefox\//.test(ua) ? 'Firefox' : 'Browser';
+  const pwa = matchMedia('(display-mode: standalone)').matches ? ' app' : '';
+  return `${os} · ${br}${pwa}`;
+}
+
+function info(title, text, action, run) {
+  openSheet(h('div', { style: { display: 'flex', flexDirection: 'column', gap: '14px' } },
+    h('h2', { class: 'h', style: { fontSize: '24px' } }, title),
+    h('p', { class: 'mut', style: { margin: '0' } }, text),
+    h('div', { style: { display: 'flex', gap: '10px' } },
+      h('button', { class: 'pill sec', style: { flex: '1' }, onclick: closeSheet }, 'Close'),
+      action ? h('button', { class: 'pill ink', style: { flex: '1' }, onclick: async () => { closeSheet(); await run(); } }, action) : null)), title);
+}
+
+// ---------------------------------------------------------------------------
+// Session
+// ---------------------------------------------------------------------------
+
+async function enterApp() {
+  await load();
+  S.locked = false;
+  closeGate();
+  render();
+  armIdle();
+}
+async function load() {
+  S.home = await api('/home');
+  S.activity = null;
+}
+async function refresh() {
+  try {
+    await load();
+    if (S.tab === 'activity') S.activity = await api('/activity?limit=200');
+    render();
+  } catch (err) { handle(err); }
+}
+function handle(err) {
+  if (err instanceof SessionEnded) return lock('Your session ended. Enter your PIN.');
+  toast(err.message, false);
+}
+async function lock(note) {
+  if (S.locked) return;
+  S.locked = true;
+  clearTimeout(idleTimer);
+  closeSheet();
+  await api('/logout', {}).catch(() => {});
+  showLogin(note);
+}
+function armIdle() {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => lock('Locked after 5 minutes without activity'), 5 * 60_000);
+}
+['pointerdown', 'keydown'].forEach((ev) => document.addEventListener(ev, () => { if (!S.locked) armIdle(); }, { passive: true }));
+// Installed as an app: lock as soon as it goes to the background, like bank apps do.
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) hiddenAt = Date.now();
+  else if (!S.locked && matchMedia('(display-mode: standalone)').matches && Date.now() - hiddenAt > 15_000) lock('Locked while PBOS was in the background');
+});
+
+// ---------------------------------------------------------------------------
+// Sheets (a bottom sheet on the phone, a drawer on desktop)
+// ---------------------------------------------------------------------------
+
+function openSheet(content, label) {
+  const sh = $('#sheet');
+  sh.setAttribute('aria-label', label ?? 'Details');
+  sh.replaceChildren(h('div', { class: 'grab' }), h('div', { style: { display: 'flex', justifyContent: 'flex-end', marginBottom: '-30px' } }, h('button', { class: 'ib', 'aria-label': 'Close', onclick: closeSheet }, icon('x'))), content);
+  sh.classList.add('open');
+  sh.setAttribute('aria-hidden', 'false');
+  $('#scrim').classList.add('open');
+  setTimeout(() => sh.querySelector('button:not([aria-label=Close]), input')?.focus(), 350);
+}
+function closeSheet() {
+  $('#sheet').classList.remove('open');
+  $('#sheet').setAttribute('aria-hidden', 'true');
+  $('#scrim').classList.remove('open');
+}
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
+
+// ---------------------------------------------------------------------------
+// Pieces
+// ---------------------------------------------------------------------------
+
+function avatarFor(t) {
+  if (t.declined) return { bg: 'var(--bad-bg)', fg: 'var(--bad-fg)', ini: icon('ban', 18) };
+  if (t.kind === 'card') return { bg: 'var(--deep)', fg: 'var(--accent)', ini: initials(t.title) };
+  if (t.kind === 'cash') return { bg: 'var(--soft)', fg: 'var(--ink)', ini: icon('bank', 18) };
+  if (t.kind === 'refund') return { bg: 'var(--ok-bg)', fg: 'var(--ok-fg)', ini: icon('refresh', 18) };
+  return { bg: 'var(--accent)', fg: 'var(--accent-ink)', ini: initials(t.title) };
+}
+function txRow(t) {
+  const a = avatarFor(t);
+  const cls = t.declined || t.reversed ? 'amt void' : t.amount > 0 ? 'amt in' : 'amt';
+  return h('button', { class: 'row', onclick: () => openTx(t.txId) },
+    h('span', { class: 'av', style: { background: a.bg, color: a.fg } }, a.ini),
+    h('span', { style: { flex: '1', minWidth: '0' } }, h('span', { class: 'rt' }, t.title), h('span', { class: `rs ${t.declined ? 'bad' : ''}` }, t.sub)),
+    h('span', { style: { textAlign: 'right', flex: 'none' } }, h('span', { class: cls, style: { display: 'block' } }, signed(t.amount)), h('span', { class: 'rs' }, when(t.when))));
+}
+function statusChip(card) {
+  if (!card) return null;
+  if (card.cancelled) return h('span', { class: 'chip c-dead' }, card.status === 'EXPIRED' ? 'Expired' : 'Cancelled');
+  if (card.bankBlocked) return h('span', { class: 'chip c-bad' }, 'Blocked by bank');
+  if (card.frozen) return h('span', { class: 'chip c-frz' }, icon('flake', 14), 'Frozen');
+  return h('span', { class: 'chip c-ok' }, 'Active');
+}
+const currentCard = () => S.home.cards[S.cardIx] ?? S.home.cards[0];
+
+function cardFace(card) {
+  return h('div', { class: 'cardwrap' }, h('div', { class: `cardin ${card.frozen ? 'frozen' : ''} ${card.cancelled ? 'dead' : ''}` },
+    h('div', { class: 'face' },
+      h('div', { class: 'p7', 'aria-hidden': 'true' }, 'P7'),
+      h('div', { class: 'in' },
+        h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } }, h('span', { class: 'h', style: { fontWeight: '800', fontSize: '22px', letterSpacing: '.02em' } }, 'PBOS'), icon('nfc', 26)),
+        h('div', { class: 'chipic', 'aria-hidden': 'true' }),
+        h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end' } },
+          h('div', {}, h('div', { class: 'mono', style: { fontSize: '18px', letterSpacing: '.12em' } }, `•• ${card.last4}`), h('div', { style: { fontSize: '12px', letterSpacing: '.1em', marginTop: '4px', color: 'var(--card-sub)' } }, card.holder)),
+          h('span', { style: { fontSize: '12px', fontWeight: '700', letterSpacing: '.14em' } }, 'DEBIT'))),
+      h('div', { class: 'frost' }, h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' } }, h('span', { class: 'flake', style: { display: 'grid' } }, icon('flake', 42)), h('b', { style: { fontSize: '18px' } }, card.bankBlocked ? 'Blocked' : 'Frozen'))),
+      h('div', { class: 'deadov' }, h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' } }, icon('ban', 40), h('b', { style: { fontSize: '18px' } }, 'Cancelled'))))));
+}
+
+async function cardAction(card, what, body) {
+  try {
+    await api(`/cards/${card.id}/${what}`, body ?? {});
+    await load();
+    render();
+    toast(what === 'freeze' ? 'Card frozen. Taps will be declined.' : what === 'unfreeze' ? 'Card unfrozen. Ready to tap.' : 'Card cancelled');
+    return true;
+  } catch (err) {
+    handle(err);
+    return false;
+  }
+}
+function toggleFreeze(card) {
+  if (card.bankBlocked) return info('Blocked by the bank', 'The bank blocked this card, so only the bank can unblock it. Get in touch with them.');
+  return cardAction(card, card.frozen ? 'unfreeze' : 'freeze');
+}
+
+async function copy(text, what) {
+  try { await navigator.clipboard.writeText(text); toast(`${what} copied`); } catch { toast(text); }
+}
+
+// ---------------------------------------------------------------------------
+// Screens
+// ---------------------------------------------------------------------------
+
+function homeScreen() {
+  const d = S.home;
+  const card = currentCard();
+  const main = d.accounts[0];
+  return h('div', { class: 'stack' },
+    h('div', { class: 'topbar' },
+      h('div', { class: 'hello' },
+        h('button', { class: 'av h', 'aria-label': 'Profile and devices', onclick: openProfile, style: { background: 'var(--deep)', color: 'var(--accent)' } }, d.customer.initials),
+        h('div', {}, h('div', { class: 'mut', style: { fontSize: '13px' } }, greeting()), h('div', { style: { fontWeight: '700', fontSize: '17px' } }, d.customer.firstName))),
+      h('div', { style: { display: 'flex', gap: '8px' } }, themeBtn(), h('button', { class: 'ib', 'aria-label': 'Lock', onclick: () => lock('Locked') }, icon('lock')))),
+    h('div', { class: 'homegrid' },
+      h('div', { class: 'stack' },
+        h('div', {},
+          h('div', { class: 'mut', style: { fontWeight: '500' } }, 'Total balance'),
+          h('div', { class: 'h bal' }, money(d.total), ' ', h('small', {}, d.bank?.base_currency ?? 'BAM'), d.total < 0 ? h('span', { class: 'chip c-bad', style: { marginLeft: '10px', verticalAlign: 'middle' } }, 'You owe') : null),
+          h('div', { class: 'actions' },
+            card ? h('button', { class: 'pill pri', onclick: () => toggleFreeze(card), disabled: card.cancelled }, icon(card.frozen ? 'flake' : 'flake', 18), card.frozen ? 'Unfreeze card' : 'Freeze card') : null,
+            main ? h('button', { class: 'pill sec', onclick: () => openAccount(main) }, icon('bank', 18), 'Account details') : null,
+            h('button', { class: 'pill sec', onclick: () => go('activity') }, icon('list', 18), 'Activity'))),
+        h('div', {},
+          h('h2', { class: 'h', style: { fontSize: '20px', marginBottom: '12px' } }, 'Accounts'),
+          h('div', { class: 'accts' }, d.accounts.map((a) => h('button', { class: 'box acct', style: { border: '0', textAlign: 'left' }, onclick: () => openAccount(a) },
+            h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } }, h('span', { class: 'av h', style: { width: '40px', height: '40px', background: 'var(--accent)', color: 'var(--accent-ink)' } }, 'KM'), h('span', { class: 'mut mono', style: { fontSize: '13px' } }, `••${a.number.slice(-4)}`)),
+            h('div', {}, h('div', { class: 'mut', style: { fontSize: '14px' } }, `${a.currency} · ${a.title.replace(/^Current Account .*/i, 'Main account')}`), h('div', { class: 'h', style: { fontSize: '26px', fontWeight: '800' } }, `${a.balance < 0 ? '−' : ''}${money(a.balance)}`)))))),
+        card ? h('button', { class: 'box', onclick: () => go('card'), style: { display: 'flex', alignItems: 'center', gap: '14px', padding: '14px 16px', border: '0', textAlign: 'left', width: '100%' } },
+          h('span', { class: 'mini', 'aria-hidden': 'true' }),
+          h('span', { style: { flex: '1', minWidth: '0' } }, h('span', { class: 'rt' }, `Card •• ${card.last4}`), h('span', { class: 'rs' }, card.cancelled ? 'No longer works' : 'Freeze, see details or cancel')),
+          statusChip(card), icon('chev', 18)) : null),
+      h('div', {},
+        h('div', { class: 'sec-h' }, h('h2', { class: 'h' }, 'Recent activity'), h('button', { class: 'lnk', style: { padding: '10px 0' }, onclick: () => go('activity') }, 'See all')),
+        h('div', { class: 'box list' }, d.recent.length ? d.recent.map(txRow) : h('div', { class: 'empty' }, 'Nothing yet. Tap your card at the dinner table.')))));
+}
+
+function cardScreen() {
+  const cards = S.home.cards;
+  if (!cards.length) return h('div', { class: 'stack' }, h('h1', { class: 'h', style: { fontSize: '30px' } }, 'Card'), h('div', { class: 'box empty' }, 'You don’t have a card yet. Ask the bank to issue one.'));
+  const card = currentCard();
+  return h('div', { class: 'stack', style: { gap: '22px' } },
+    h('div', { class: 'topbar' }, h('h1', { class: 'h', style: { fontSize: '30px' } }, 'Card'), statusChip(card)),
+    cards.length > 1 ? h('div', { class: 'filters' }, cards.map((k, i) => h('button', { class: `fchip ${i === S.cardIx ? 'on' : ''}`, onclick: () => { S.cardIx = i; render(); } }, `•• ${k.last4}`))) : null,
+    cardFace(card),
+    h('div', { class: 'cardacts' },
+      h('button', { class: `rb ${card.frozen ? 'on' : ''}`, 'aria-pressed': String(card.frozen), onclick: () => toggleFreeze(card), disabled: card.cancelled }, h('span', { class: 'ic' }, icon('flake', 22)), card.frozen ? (card.bankBlocked ? 'Blocked' : 'Unfreeze') : 'Freeze'),
+      h('button', { class: 'rb', onclick: () => copy(card.account, 'Account number'), disabled: card.cancelled }, h('span', { class: 'ic' }, icon('copy', 22)), 'Copy account'),
+      h('button', { class: 'rb', onclick: () => go('activity') }, h('span', { class: 'ic' }, icon('list', 22)), 'Activity'),
+      h('button', { class: 'rb warn', onclick: () => openCancel(card), disabled: card.cancelled }, h('span', { class: 'ic' }, icon('ban', 22)), 'Cancel')),
+    card.cancelled ? h('div', { class: 'box', style: { padding: '18px', display: 'flex', flexDirection: 'column', gap: '6px' } }, h('b', {}, 'This card no longer works'), h('span', { class: 'mut' }, 'Ask the bank for a replacement to keep paying at the dinner table.')) : null,
+    card.bankBlocked ? h('div', { class: 'box', style: { padding: '18px', display: 'flex', flexDirection: 'column', gap: '6px' } }, h('b', {}, 'The bank blocked this card'), h('span', { class: 'mut' }, 'Only the bank can lift this block. Get in touch with them.')) : null,
+    h('div', { class: 'box', style: { overflow: 'hidden' } },
+      h('div', { class: 'lrow' }, h('span', { class: 'lic' }, icon('nfc')), h('span', { style: { flex: '1' } }, h('span', { class: 'rt' }, 'Contactless tag'), h('span', { class: 'rs mono' }, card.uid ? `RFID ${card.uid}` : 'No tag linked'))),
+      h('button', { class: 'lrow', onclick: () => copy(card.account, 'Account number') }, h('span', { class: 'lic' }, icon('bank')), h('span', { style: { flex: '1' } }, h('span', { class: 'rt' }, 'Linked account'), h('span', { class: 'rs mono' }, iban(card.account))), icon('copy', 18)),
+      h('div', { class: 'lrow' }, h('span', { class: 'lic' }, icon('cal')), h('span', { style: { flex: '1' } }, h('span', { class: 'rt' }, 'Expires'), h('span', { class: 'rs' }, card.expiryLong))),
+      h('button', { class: 'lrow', onclick: () => openCancel(card), disabled: card.cancelled, style: { color: 'var(--neg)' } }, h('span', { class: 'lic', style: { background: 'var(--neg-soft)' } }, icon('ban')), h('span', { style: { flex: '1' } }, h('span', { class: 'rt' }, 'Cancel card'), h('span', { class: 'rs' }, 'Lost, stolen or not needed')), icon('chev', 18))));
+}
+
+const FILTERS = [['all', 'All'], ['card', 'Card'], ['transfer', 'Transfers'], ['cash', 'Cash'], ['declined', 'Declined']];
+function activityScreen() {
+  if (!S.activity) {
+    api('/activity?limit=200').then((a) => { S.activity = a; render(); }).catch(handle);
+    return h('div', { class: 'stack' }, h('h1', { class: 'h', style: { fontSize: '30px' } }, 'Activity'), h('div', { class: 'box empty' }, h('span', { class: 'spin', style: { display: 'inline-block' } })));
+  }
+  const q = S.search.trim().toLowerCase();
+  const list = S.activity.filter((t) => (S.filter === 'all' || (S.filter === 'declined' ? t.declined : t.kind === S.filter && !t.declined))
+    && (!q || `${t.title} ${t.sub} ${money(t.amount)}`.toLowerCase().includes(q)));
+  const groups = [];
+  for (const t of list) {
+    const k = dayLabel(t.when);
+    const g = groups.at(-1);
+    if (g?.k === k) g.items.push(t); else groups.push({ k, items: [t] });
+  }
+  const search = h('input', { 'aria-label': 'Search activity', placeholder: 'Search', value: S.search, oninput: (e) => { S.search = e.target.value; const pos = e.target.selectionStart; render(); const el = $('.search input'); el?.focus(); el?.setSelectionRange(pos, pos); } });
+  return h('div', { class: 'stack', style: { gap: '16px' } },
+    h('h1', { class: 'h', style: { fontSize: '30px' } }, 'Activity'),
+    h('label', { class: 'search' }, icon('search'), search),
+    h('div', { class: 'filters' }, FILTERS.map(([k, l]) => h('button', { class: `fchip ${S.filter === k ? 'on' : ''}`, onclick: () => { S.filter = k; render(); } }, l))),
+    groups.length ? groups.map((g) => [h('div', { class: 'mut dayh' }, `${g.k} · ${g.items.length}`), h('div', { class: 'box list' }, g.items.map(txRow))]) : h('div', { class: 'box empty' }, 'Nothing matches.'));
+}
+
+// ---------------------------------------------------------------------------
+// Sheets: transaction, account, cancel card, profile
+// ---------------------------------------------------------------------------
+
+async function openTx(id) {
+  let t;
+  try { t = await api(`/tx/${id}`); } catch (err) { return handle(err); }
+  const a = avatarFor(t);
+  const verb = t.declined ? 'Declined' : t.kind === 'refund' ? 'Refund' : t.amount > 0 ? 'You received' : 'You paid';
+  const chip = t.declined ? h('span', { class: 'chip c-bad' }, 'Declined') : t.reversed ? h('span', { class: 'chip c-dead' }, 'Reversed') : h('span', { class: 'chip c-ok' }, 'Completed');
+  const kv = (k, v, mono) => (v ? h('div', { class: 'kv' }, h('span', {}, k), h('span', { class: mono ? 'mono' : '' }, v)) : null);
+  openSheet(h('div', {},
+    h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px', textAlign: 'center' } },
+      h('span', { class: 'av h', style: { width: '64px', height: '64px', fontSize: '20px', background: a.bg, color: a.fg } }, a.ini),
+      h('div', { class: 'mut', style: { marginTop: '6px' } }, verb),
+      h('div', { class: 'h', style: { fontSize: '38px', fontWeight: '800', lineHeight: '1.1', textDecoration: t.declined || t.reversed ? 'line-through' : 'none' } }, `${signed(t.amount)} BAM`),
+      h('div', { style: { fontWeight: '600' } }, t.title),
+      chip),
+    h('div', { style: { marginTop: '14px' } },
+      kv('Date', new Date(t.when).toLocaleString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' })),
+      kv('Reason', t.note),
+      kv('Method', t.method), kv('Handled by', t.by), kv('Card', t.card), t.by ? null : kv('Terminal', t.terminal, true), kv('Reference', t.reference, true), kv('Auth code', t.auth, true),
+      t.declined ? kv('Why', t.sub.replace(/^Declined · /, '')) : null,
+      t.balanceAfter !== null && t.balanceAfter !== undefined ? kv('Balance after', `${Number(t.balanceAfter) < 0 ? '−' : ''}${money(t.balanceAfter)} BAM`) : null)), 'Transaction details');
+}
+
+function openAccount(a) {
+  openSheet(h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px' } },
+    h('h2', { class: 'h', style: { fontSize: '24px', marginBottom: '8px' } }, 'Account details'),
+    h('div', { class: 'kv' }, h('span', {}, 'Account holder'), h('span', {}, `${S.home.customer.firstName} ${S.home.customer.lastName}`)),
+    h('div', { class: 'kv' }, h('span', {}, 'Account number'), h('span', { class: 'mono' }, iban(a.number))),
+    h('div', { class: 'kv' }, h('span', {}, 'Bank'), h('span', {}, `${S.home.bank.name} · ${S.home.bank.bank_code}`)),
+    h('div', { class: 'kv' }, h('span', {}, 'Customer number'), h('span', { class: 'mono' }, S.home.customer.cif)),
+    h('div', { class: 'kv' }, h('span', {}, 'Balance'), h('span', {}, `${a.balance < 0 ? '−' : ''}${money(a.balance)} ${a.currency}`)),
+    h('button', { class: 'pill pri', style: { marginTop: '16px' }, onclick: () => copy(a.number, 'Account number') }, icon('copy', 18), 'Copy account number')), 'Account details');
+}
+
+function openCancel(card) {
+  let reason = null;
+  const REASONS = [['LOST', 'I lost it', 'Cancel it so nobody can use it'], ['STOLEN', 'It was stolen', 'Cancel it and tell the bank'], ['DAMAGED', 'It’s damaged', 'It doesn’t work any more'], ['UNNEEDED', 'I don’t need it', 'Close it for good']];
+  const step1 = () => h('div', { style: { display: 'flex', flexDirection: 'column', gap: '14px' } },
+    h('h2', { class: 'h', style: { fontSize: '26px' } }, `Cancel card •• ${card.last4}?`),
+    h('p', { class: 'mut', style: { margin: '0' } }, 'Tell us why. If you just can’t find it, freeze it instead. You can unfreeze it any time.'),
+    h('div', { role: 'radiogroup', 'aria-label': 'Reason', style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
+      REASONS.map(([k, l, s]) => h('button', { class: `opt ${reason === k ? 'on' : ''}`, role: 'radio', 'aria-checked': String(reason === k), onclick: () => { reason = k; show(step1); } },
+        h('span', { class: 'radio' }), h('span', { style: { flex: '1' } }, h('span', { class: 'rt' }, l), h('span', { class: 'rs' }, s))))),
+    h('div', { style: { display: 'flex', gap: '10px' } },
+      h('button', { class: 'pill sec', style: { flex: '1' }, disabled: card.frozen, onclick: async () => { closeSheet(); await cardAction(card, 'freeze'); } }, icon('flake', 18), 'Freeze instead'),
+      h('button', { class: 'pill ink', style: { flex: '1' }, disabled: !reason, onclick: () => show(step2) }, 'Continue')));
+  const step2 = () => h('div', { style: { display: 'flex', flexDirection: 'column', gap: '14px', alignItems: 'flex-start' } },
+    h('span', { class: 'av', style: { width: '56px', height: '56px', background: 'var(--neg-soft)', color: 'var(--neg)' } }, icon('warn', 26)),
+    h('h2', { class: 'h', style: { fontSize: '26px' } }, 'This can’t be undone'),
+    h('p', { class: 'mut', style: { margin: '0' } }, `Card •• ${card.last4} stops working straight away. Taps at the dinner table will be declined.`),
+    h('div', { class: 'box', style: { background: 'var(--ok-bg)', color: 'var(--ok-fg)', padding: '12px 14px', fontWeight: '600', width: '100%' } }, 'Your money stays safe in your account.'),
+    h('button', { class: 'pill red', style: { width: '100%' }, onclick: async (e) => { e.currentTarget.disabled = true; if (await cardAction(card, 'cancel', { reason })) show(step3); else closeSheet(); } }, 'Cancel my card'),
+    h('button', { class: 'pill sec', style: { width: '100%' }, onclick: () => show(step1) }, 'Go back'));
+  const step3 = () => h('div', { style: { display: 'flex', flexDirection: 'column', gap: '14px', alignItems: 'center', textAlign: 'center' } },
+    h('span', { class: 'av pop', style: { width: '64px', height: '64px', background: 'var(--accent)', color: 'var(--accent-ink)' } }, icon('check', 30)),
+    h('h2', { class: 'h', style: { fontSize: '26px' } }, 'Card cancelled'),
+    h('p', { class: 'mut', style: { margin: '0' } }, 'Ask the bank for a replacement card when you need one.'),
+    h('button', { class: 'pill ink', style: { width: '100%' }, onclick: closeSheet }, 'Done'));
+  const show = (step) => openSheet(step(), 'Cancel card');
+  show(step1);
+}
+
+async function openProfile() {
+  let devices = [];
+  try { devices = await api('/devices'); } catch (err) { return handle(err); }
+  const c = S.home.customer;
+  openSheet(h('div', { style: { display: 'flex', flexDirection: 'column', gap: '14px' } },
+    h('div', { style: { display: 'flex', alignItems: 'center', gap: '14px' } },
+      h('span', { class: 'av h', style: { width: '56px', height: '56px', fontSize: '18px', background: 'var(--deep)', color: 'var(--accent)' } }, c.initials),
+      h('div', {}, h('div', { class: 'h', style: { fontSize: '22px', fontWeight: '800' } }, `${c.firstName} ${c.lastName}`), h('div', { class: 'mut mono' }, `CIF ${c.cif}`))),
+    h('h3', { class: 'h', style: { fontSize: '18px', marginTop: '6px' } }, 'Devices with PBOS'),
+    h('div', { class: 'box', style: { border: '1px solid var(--line)' } }, devices.map((d) => h('div', { class: 'lrow' },
+      h('span', { class: 'lic' }, icon('phone')),
+      h('span', { style: { flex: '1', minWidth: '0' } }, h('span', { class: 'rt' }, d.name, d.current ? h('span', { class: 'chip c-ok', style: { marginLeft: '8px' } }, 'This device') : null),
+        h('span', { class: 'rs' }, `Last login ${d.last_login_at ? when(d.last_login_at) : 'never'} · set up ${new Date(d.enrolled_at).toLocaleDateString('en-GB')}`)),
+      d.current ? null : h('button', { class: 'pill sec', style: { minHeight: '36px', padding: '6px 12px' }, onclick: async () => { await api(`/devices/${d.device_id}/revoke`, {}).catch(handle); toast('Device signed out'); openProfile(); } }, 'Sign out')))),
+    h('p', { class: 'mut', style: { margin: '0', fontSize: '13px' } }, 'You stay logged in for 5 minutes without activity, 30 minutes at most. This device stays set up for 90 days after your last login.'),
+    h('div', { style: { display: 'flex', gap: '10px' } },
+      h('button', { class: 'pill ink', style: { flex: '1' }, onclick: () => lock('Locked') }, icon('lock', 18), 'Lock now'),
+      h('button', { class: 'pill sec', style: { flex: '1', color: 'var(--neg)' }, onclick: () => info('Remove PBOS from this device?', 'You will need a new activation code from the bank to use PBOS here again.', 'Remove', async () => { await api('/device/forget', {}); S.device = { ...S.device, enrolled: false }; S.locked = true; showActivation(); }) }, 'Remove device'))), 'Profile');
+}
+
+// ---------------------------------------------------------------------------
+// Shell and router
+// ---------------------------------------------------------------------------
+
+const TABS = [['home', 'Home', 'home'], ['card', 'Card', 'card'], ['activity', 'Activity', 'list']];
+function go(tab) {
+  S.tab = tab;
+  history.replaceState(null, '', `#${tab}`);
+  if (tab === 'activity') S.activity = null;
+  closeSheet();
+  render();
+  window.scrollTo(0, 0);
+}
+
+function render() {
+  if (!S.home) return;
+  const screen = S.tab === 'card' ? cardScreen() : S.tab === 'activity' ? activityScreen() : homeScreen();
+  const c = S.home.customer;
+  $('#app').replaceChildren(h('div', { class: 'shell' },
+    h('aside', { class: 'side' },
+      h('div', { style: { padding: '0 10px 22px' } }, h('div', { class: 'h', style: { fontWeight: '800', fontSize: '30px', lineHeight: '1' } }, 'PBOS'), h('div', { class: 'mut', style: { fontSize: '13px', marginTop: '4px' } }, 'friend bank, open source')),
+      h('nav', { 'aria-label': 'Main', style: { display: 'flex', flexDirection: 'column', gap: '4px' } },
+        TABS.map(([k, l, i]) => h('button', { class: `nav ${S.tab === k ? 'on' : ''}`, 'aria-current': S.tab === k ? 'page' : null, onclick: () => go(k) }, icon(i), l))),
+      h('div', { style: { flex: '1' } }),
+      h('div', { style: { background: 'var(--accent)', color: 'var(--accent-ink)', borderRadius: '20px', padding: '18px', display: 'flex', flexDirection: 'column', gap: '8px' } },
+        h('b', { class: 'h', style: { fontSize: '18px' } }, 'Lost your card?'), h('span', { style: { fontSize: '14px' } }, 'Freeze it in one tap. Unfreeze when it turns up.'),
+        currentCard() && !currentCard().cancelled ? h('button', { class: 'pill ink', style: { alignSelf: 'flex-start', minHeight: '40px', padding: '8px 16px' }, onclick: () => toggleFreeze(currentCard()) }, currentCard().frozen ? 'Unfreeze' : 'Freeze card') : null),
+      h('button', { class: 'row', 'aria-label': 'Profile and devices', onclick: openProfile, style: { marginTop: '16px', padding: '10px 8px', gap: '10px' } },
+        h('span', { class: 'av h', style: { background: 'var(--deep)', color: 'var(--accent)' } }, c.initials),
+        h('span', { style: { flex: '1', minWidth: '0' } }, h('span', { class: 'rt' }, `${c.firstName} ${c.lastName}`), h('span', { class: 'rs' }, `CIF ${c.cif}`)), icon('chev', 18))),
+    h('main', { class: 'main' }, screen),
+    h('nav', { class: 'tabbar', 'aria-label': 'Main' }, TABS.map(([k, l, i]) =>
+      h('button', { class: `tab ${S.tab === k ? 'on' : ''}`, 'aria-current': S.tab === k ? 'page' : null, onclick: () => go(k) }, h('span', { class: 'ti' }, icon(i, 20)), l)))));
+}
+
+// ---------------------------------------------------------------------------
+// Boot
+// ---------------------------------------------------------------------------
+
+async function boot() {
+  const saved = localStorage.getItem('pbos-theme');
+  applyTheme(saved ? saved === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches);
+  const tab = location.hash.slice(1);
+  if (['home', 'card', 'activity'].includes(tab)) S.tab = tab;
+  splash('');
+  const started = Date.now();
+  try {
+    S.device = await api('/device');
+  } catch {
+    S.device = { enrolled: false, pinLength: 4 };
+  }
+  const label = $('.gate.splash div:last-child div:last-child');
+  if (label) label.textContent = `Connecting to bank ${S.device.bank?.bank_code ?? ''}…`;
+  await new Promise((r) => setTimeout(r, Math.max(0, 1400 - (Date.now() - started))));
+  if (S.device.bank && S.device.bank.bank_status !== 'OPEN') return gate(h('section', { class: 'gate', style: { alignItems: 'center', justifyContent: 'center', padding: '24px', textAlign: 'center', gap: '10px' } }, h('h1', { class: 'h' }, 'The bank isn’t open yet'), h('p', { class: 'mut' }, 'Try again later.')));
+  // Already logged in (a reload within the session)? Go straight in.
+  if (S.device.enrolled) {
+    try { await enterApp(); return; } catch { /* no session: PIN */ }
+    showLogin();
+  } else {
+    showActivation(S.device.state === 'LOCKED' ? 'This device was locked after too many wrong PINs. Ask the bank for a new code.' : S.device.state === 'REVOKED' ? 'This device was signed out. Set it up again with a new code.' : undefined);
+  }
+}
+
+$('#scrim').addEventListener('click', closeSheet);
+window.addEventListener('hashchange', () => {
+  const t = location.hash.slice(1);
+  if (['home', 'card', 'activity'].includes(t) && t !== S.tab && !S.locked) go(t);
+});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+boot();

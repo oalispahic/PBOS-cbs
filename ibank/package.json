@@ -1,0 +1,12 @@
+{
+  "name": "@pbos/ibank",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Customer channel: the PBOS app (installable web app) and its API. Authenticates customers, talks ISO 8583 to the CBS as terminal IBANK001.",
+  "dependencies": {
+    "@pbos/iso8583": "*",
+    "express": "^5.1.0",
+    "pg": "^8.16.0"
+  }
+}
