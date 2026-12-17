@@ -10,9 +10,12 @@ unit AdminOps;
     950000  register terminal   41: new TID; 48: CLASS=POS;MERCHANT=..;MERCHANT_NAME=..;
                                     SETTLEMENT=<account>;OFFLINE_LIMIT=<minor units>
     960000  run reconciliation                                       -> 48: STATUS=..;BREAKS=..
+    9x0000  installation, operators and system control: see system/sysops.pas
 
-  The terminal that sends a 0600 is the back-office itself (field 41 =
-  BACKOFF1); for 950000 the TID being registered goes in field 48 as TID=. }
+  The terminal that sends a 0600 is the back-office (field 41 = BACKOFF1)
+  or the operator console (CONSOLE1); for 950000 the TID being registered
+  goes in field 48 as TID=. Bank code, branch, card BIN, card validity and
+  the default offline limit come from bank_parameters (SysState.Ctx). }
 
 {$mode objfpc}{$H+}
 
@@ -20,11 +23,11 @@ interface
 
 uses Classes, SysUtils, DbConn, Iso8583;
 
-procedure HandleAdmin(Db: TDb; Req, Resp: TIsoMessage; Trace: TStrings; const BankCode, BranchCode: string);
+procedure HandleAdmin(Db: TDb; Req, Resp: TIsoMessage; Trace: TStrings);
 
 implementation
 
-uses sqldb, CbsErrors, KvData, Authorize, AccountNumbers, CardNumbers, Recon, Posting;
+uses sqldb, CbsErrors, KvData, Authorize, AccountNumbers, CardNumbers, Recon, Posting, SysState, SysOps;
 
 function Required48(Req: TIsoMessage; const Key: string; MaxLen: Integer): string;
 begin
@@ -112,8 +115,8 @@ begin
   if (Uid <> '') and (Db.ScalarInt('SELECT count(*) FROM cards WHERE uid = :p1', [Uid], 0) > 0) then
     raise EDecline.CreateCode(RC_INVALID_TXN, 'RFID UID ' + Uid + ' is already assigned to a card');
   Seq := Db.ScalarInt('SELECT nextval(''card_seq'')', [], 0);
-  Pan := GeneratePan(MAREX_BIN, Seq);
-  Expiry := FormatDateTime('yymm', IncMonth(Now, 48));
+  Pan := GeneratePan(Ctx.Params.CardBin, Seq);
+  Expiry := FormatDateTime('yymm', IncMonth(Now, Ctx.Params.CardValidityMonths));
   Db.Exec('INSERT INTO cards (pan, uid, account_id, cardholder_name, expiry) ' +
           'VALUES (:p1, NULLIF(:p2, ''''), :p3, :p4, :p5)',
           [Pan, Uid, Account.AccountId, Copy(Name, 1, 26), Expiry]);
@@ -123,6 +126,9 @@ begin
   Resp.SetField(2, Pan);
   Resp.SetField(48, 'EXPIRY=' + Expiry);
 end;
+
+const
+  CUSTOMER_FREEZE = 'FROZEN BY CUSTOMER';
 
 procedure ChangeCardStatus(Db: TDb; Req, Resp: TIsoMessage; Trace: TStrings);
 var
@@ -141,6 +147,27 @@ begin
     Card := LoadCardByUid(Db, KvGet(Req.F(48), 'UID'));
   if not Card.Found then
     raise EDecline.CreateCode(RC_NO_SUCH_CARD, 'no such card');
+  { The customer app: own cards only. A customer may freeze (BLOCKED) and
+    unfreeze their own freeze, and cancel for good (LOST, STOLEN, CLOSED);
+    a block the bank put on the card can only be lifted by the bank. }
+  if Ctx.CustomerCif <> '' then
+  begin
+    if Db.ScalarInt('SELECT count(*) FROM cards k JOIN accounts a ON a.account_id = k.account_id ' +
+                    '  JOIN customers c ON c.customer_id = a.customer_id WHERE k.card_id = :p1 AND c.cif = :p2',
+                    [Card.CardId, Ctx.CustomerCif], 0) = 0 then
+      raise EDecline.CreateCode(RC_NOT_PERMITTED_CH, 'card does not belong to customer ' + Ctx.CustomerCif);
+    if NewStatus = 'BLOCKED' then
+      Reason := CUSTOMER_FREEZE
+    else if NewStatus = 'ACTIVE' then
+    begin
+      if (Card.Status = 'BLOCKED') and
+         (Db.ScalarStr('SELECT COALESCE(status_reason, '''') FROM cards WHERE card_id = :p1', [Card.CardId], '') <> CUSTOMER_FREEZE) then
+        raise EDecline.CreateCode(RC_NOT_PERMITTED_CH, 'the bank blocked this card: only the bank can unblock it');
+    end
+    else if Reason = '' then
+      Reason := 'CANCELLED BY CUSTOMER';
+    Trace.Add('CUSTOMER ' + Ctx.CustomerCif + ' owns the card');
+  end;
   { A lost, stolen or closed card is dead for good: the customer gets a new
     card with a new PAN. Only a temporary BLOCK can be lifted. }
   if (NewStatus = 'ACTIVE') and (Card.Status <> 'BLOCKED') and (Card.Status <> 'ACTIVE') then
@@ -165,7 +192,7 @@ begin
     TermClass := 'POS';
   MerchantId := UpperCase(KvGet(Req.F(48), 'MERCHANT'));
   Description := KvGet(Req.F(48), 'DESC');
-  OfflineLimit := StrToInt64Def(KvGet(Req.F(48), 'OFFLINE_LIMIT'), 2000);
+  OfflineLimit := StrToInt64Def(KvGet(Req.F(48), 'OFFLINE_LIMIT'), Ctx.Params.DefaultOfflineLimit);
   Db.StartTx;
   if Db.ScalarInt('SELECT count(*) FROM terminals WHERE terminal_id = :p1', [Tid], 0) > 0 then
     raise EDecline.CreateCode(RC_INVALID_TXN, 'terminal ' + Tid + ' already exists');
@@ -208,17 +235,22 @@ begin
     [Status, R.Accounts, R.Entries, R.Breaks, R.LedgerTotal]));
 end;
 
-procedure HandleAdmin(Db: TDb; Req, Resp: TIsoMessage; Trace: TStrings; const BankCode, BranchCode: string);
+procedure HandleAdmin(Db: TDb; Req, Resp: TIsoMessage; Trace: TStrings);
 var
   Term: TTerminalInfo;
-  ProcCode: string;
+  ProcCode, BankCode, BranchCode: string;
 begin
+  BankCode := Ctx.Params.BankCode;
+  BranchCode := Ctx.Params.BranchCode;
   ProcCode := Req.F(3);
   Db.StartTx;
   Term := LoadTerminal(Db, Req.F(41));
   Db.Rollback;
   RequireTerminalAllowed(Term, ProcCode);
-  Trace.Add(Format('ADMIN %s from %s', [ProcCode, Term.TerminalId]));
+  Trace.Add(Format('ADMIN %s %s from %s', [ProcCode, ActionName('0600', ProcCode), Term.TerminalId]));
+  if IsSystemCode(ProcCode) then
+    HandleSystemAdmin(Db, Req, Resp, Trace)
+  else
   case ProcCode of
     '910000': CreateCustomer(Db, Req, Resp, Trace, BranchCode);
     '920000': OpenAccount(Db, Req, Resp, Trace, BankCode, BranchCode);

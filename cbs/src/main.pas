@@ -9,10 +9,7 @@ program cbsd;
 
 uses
   {$IFDEF UNIX}cthreads, BaseUnix,{$ENDIF}
-  SysUtils, postgres3dyn, Config, Logger, Journal, IsoSpec, DbConn, Processor, MsgLog, CbsState, Server;
-
-const
-  CBS_VERSION = '0.1.0';
+  SysUtils, postgres3dyn, Config, Logger, Journal, IsoSpec, DbConn, Processor, MsgLog, CbsState, SysState, Server;
 
 var
   Cfg: TCbsConfig;
@@ -22,7 +19,7 @@ procedure Banner;
 begin
   WriteLn('==================================================================');
   WriteLn('  MAREX BANKING SYSTEM  -  CORE BANKING SYSTEM (CBS)  v', CBS_VERSION);
-  WriteLn('  BANK 777  BRANCH 001  CURRENCY BAM (977)  ISO 8583:1987 ASCII');
+  WriteLn('  CURRENCY BAM (977)  ISO 8583:1987 ASCII  BANK PARAMETERS FROM DATABASE');
   WriteLn('==================================================================');
 end;
 
@@ -33,6 +30,9 @@ begin
   {$ENDIF}
   Banner;
   Cfg := LoadConfig;
+  DangerZoneEnabled := Cfg.DangerZone;
+  if DangerZoneEnabled then
+    LogWarn('danger_zone_enabled', ['note', 'the bank can be scrapped (0600/909000); set CBS_DANGER_ZONE=0 to disable']);
 
   try
     LoadIsoSpec(Cfg.SpecPath);
@@ -70,7 +70,7 @@ begin
   end;
 
   InitMessageLog(LogDb);
-  Processor_ := TProcessor.Create(BusinessDb, Cfg.BankCode, Cfg.BranchCode);
+  Processor_ := TProcessor.Create(BusinessDb);
   try
     RunServer(Cfg.ListenHost, Cfg.ListenPort);
   except

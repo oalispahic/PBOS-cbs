@@ -72,10 +72,37 @@ begin
   Result := Copy(Pan, 1, 6) + StringOfChar('*', Length(Pan) - 10) + Copy(Pan, Length(Pan) - 3, 4);
 end;
 
+{ Field 48 can carry an operator's password (PWD=) or session token (SES=):
+  those values never reach a log, the journal or the message log. }
+function MaskSecrets48(const V: string): string;
+var
+  Parts: TStringArray;
+  i, P: Integer;
+  Key: string;
+begin
+  Parts := V.Split([';']);
+  Result := '';
+  for i := 0 to High(Parts) do
+  begin
+    P := Pos('=', Parts[i]);
+    if P > 0 then
+    begin
+      Key := UpperCase(Trim(Copy(Parts[i], 1, P - 1)));
+      if (Key = 'PWD') or (Key = 'SES') then
+        Parts[i] := Copy(Parts[i], 1, P) + '****';
+    end;
+    if i > 0 then
+      Result := Result + ';';
+    Result := Result + Parts[i];
+  end;
+end;
+
 function MaskedValue(N: Integer; const V: string): string;
 begin
   if (N >= 1) and (N <= 128) and FieldSpecs[N].Sensitive then
     Result := MaskPan(Trim(V))
+  else if N = 48 then
+    Result := MaskSecrets48(V)
   else
     Result := V;
 end;

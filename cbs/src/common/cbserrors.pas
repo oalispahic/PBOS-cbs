@@ -37,8 +37,11 @@ const
   RC_EXPIRED_CARD      = '54';
   RC_NOT_PERMITTED_CH  = '57';
   RC_NOT_PERMITTED_TRM = '58';
+  RC_EXCEEDS_LIMIT     = '61';
   RC_RESTRICTED_CARD   = '62';
+  RC_SECURITY          = '63';
   RC_ACCOUNT_INACTIVE  = '78';
+  RC_INOPERATIVE       = '91';
   RC_DUPLICATE         = '94';
   RC_SYSTEM_ERROR      = '96';
 

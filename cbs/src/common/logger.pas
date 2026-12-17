@@ -15,6 +15,12 @@ procedure Log(const Level, Event: string; const KeyValues: array of string);
 procedure LogInfo(const Event: string; const KeyValues: array of string);
 procedure LogWarn(const Event: string; const KeyValues: array of string);
 procedure LogError(const Event: string; const KeyValues: array of string);
+procedure LogDebug(const Event: string; const KeyValues: array of string);
+
+{ Minimum level written: DEBUG, INFO (default), WARN or ERROR. Changed at run
+  time by the operator console (0600 / 995000); a restart resets it. }
+function SetLogLevel(const Level: string): Boolean;
+function GetLogLevel: string;
 
 function UtcTimestamp: string;
 
@@ -24,6 +30,36 @@ uses SysUtils, DateUtils, SyncObjs;
 
 var
   LogLock: TCriticalSection;
+  MinRank: Integer = 1;
+
+function LevelRank(const Level: string): Integer;
+begin
+  case Level of
+    'DEBUG': Result := 0;
+    'INFO':  Result := 1;
+    'WARN':  Result := 2;
+    'ERROR': Result := 3;
+  else
+    Result := -1;
+  end;
+end;
+
+function SetLogLevel(const Level: string): Boolean;
+var
+  R: Integer;
+begin
+  R := LevelRank(UpperCase(Level));
+  Result := R >= 0;
+  if Result then
+    MinRank := R;
+end;
+
+function GetLogLevel: string;
+const
+  Names: array[0..3] of string = ('DEBUG', 'INFO', 'WARN', 'ERROR');
+begin
+  Result := Names[MinRank];
+end;
 
 function UtcTimestamp: string;
 begin
@@ -45,6 +81,8 @@ var
   Line: string;
   i: Integer;
 begin
+  if LevelRank(Level) < MinRank then
+    Exit;
   Line := UtcTimestamp + ' level=' + Level + ' comp=cbs evt=' + Event;
   i := 0;
   while i < High(KeyValues) do
@@ -74,6 +112,11 @@ end;
 procedure LogError(const Event: string; const KeyValues: array of string);
 begin
   Log('ERROR', Event, KeyValues);
+end;
+
+procedure LogDebug(const Event: string; const KeyValues: array of string);
+begin
+  Log('DEBUG', Event, KeyValues);
 end;
 
 initialization

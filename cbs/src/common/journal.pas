@@ -17,6 +17,10 @@ interface
 
 procedure InitJournal(const Directory: string);
 procedure JournalWrite(const Direction, MTI, TerminalId, Stan, Rrn, ResponseCode, Fields: string);
+{ Moves every journal file into a sub-folder named Tag (used when the bank is
+  scrapped: the old bank's journal is kept, out of the new bank's way).
+  Returns the number of files moved. }
+function ArchiveJournal(const Tag: string): Integer;
 
 implementation
 
@@ -63,6 +67,30 @@ begin
     except
       on E: Exception do
         LogError('journal_write_failed', ['file', FileName, 'error', E.Message]);
+    end;
+  finally
+    JournalLock.Release;
+  end;
+end;
+
+function ArchiveJournal(const Tag: string): Integer;
+var
+  SR: TSearchRec;
+  Target: string;
+begin
+  Result := 0;
+  Target := JournalDirectory + DirectorySeparator + Tag;
+  JournalLock.Acquire;
+  try
+    ForceDirectories(Target);
+    if FindFirst(JournalDirectory + DirectorySeparator + '*.jnl', faAnyFile, SR) = 0 then
+    try
+      repeat
+        if RenameFile(JournalDirectory + DirectorySeparator + SR.Name, Target + DirectorySeparator + SR.Name) then
+          Inc(Result);
+      until FindNext(SR) <> 0;
+    finally
+      FindClose(SR);
     end;
   finally
     JournalLock.Release;

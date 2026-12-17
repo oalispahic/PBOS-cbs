@@ -11,6 +11,16 @@ unit Processor;
       or
     REJECTED   -> rolled back, a REJECTED record is written with the reason
 
+  Before any of that, every request passes the gates (CheckGates):
+    - a NEW (not yet installed) bank answers only installation and status
+    - an operator session in field 48 (SES=) is verified, and the
+      operator's role must allow the request; the console channel
+      (CONSOLE class) cannot send anything without one
+    - when an ADMIN has stopped authorizations, money-moving requests are
+      answered 91 (reversals still go through: they give money back)
+  and afterwards administrative and operator requests are written to the
+  audit log.
+
   Every step is appended to a processing trace, which is stored next to the
   response in message_log, so the monitor can show exactly what the CBS did.
 
@@ -29,9 +39,9 @@ type
     FDb: TDb;
     FPosting: TPostingEngine;
     FTrace: TStringList;
-    FBankCode: string;
-    FBranchCode: string;
     FTransactionId: Int64;
+    procedure CheckGates(Req: TIsoMessage);
+    procedure RequireOwnedByCustomer(const A: TAccountInfo);
     procedure Step(const S: string);
     function BusinessDate: string;
     function NewAuthCode: string;
@@ -48,7 +58,7 @@ type
     procedure HandleFinancial(Req, Resp: TIsoMessage);
     procedure HandleReversal(Req, Resp: TIsoMessage);
   public
-    constructor Create(ADb: TDb; const BankCode, BranchCode: string);
+    constructor Create(ADb: TDb);
     destructor Destroy; override;
     { Never raises: every failure becomes a response code. }
     function Handle(Req: TIsoMessage): TIsoMessage;
@@ -60,7 +70,7 @@ function TxTypeName(const ProcessingCode: string): string;
 
 implementation
 
-uses sqldb, KvData, AdminOps, Logger;
+uses sqldb, KvData, AdminOps, Logger, SysState, SysOps;
 
 const
   GL_CASH_VAULT = '10001';
@@ -78,14 +88,12 @@ begin
   end;
 end;
 
-constructor TProcessor.Create(ADb: TDb; const BankCode, BranchCode: string);
+constructor TProcessor.Create(ADb: TDb);
 begin
   inherited Create;
   FDb := ADb;
   FPosting := TPostingEngine.Create(ADb);
   FTrace := TStringList.Create;
-  FBankCode := BankCode;
-  FBranchCode := BranchCode;
 end;
 
 destructor TProcessor.Destroy;
@@ -191,14 +199,15 @@ begin
   Result := FDb.ScalarInt(
     'INSERT INTO transactions (idempotency_key, mti, processing_code, tx_type, status, response_code, auth_code, ' +
     '  amount, offline, terminal_id, acquirer_id, stan, rrn, transmission_at, card_id, debit_account_id, ' +
-    '  credit_account_id, original_transaction_id, business_date, narrative, posted_at) ' +
+    '  credit_account_id, original_transaction_id, business_date, narrative, posted_at, operator_id) ' +
     'VALUES (:p1, :p2, :p3, :p4, :p5, :p6, NULLIF(:p7, ''''), :p8, :p9, NULLIF(:p10, ''''), NULLIF(:p11, ''''), ' +
     '  NULLIF(:p12, ''''), NULLIF(:p13, ''''), NULLIF(:p14, ''''), NULLIF(:p15, 0), NULLIF(:p16, 0), ' +
     '  NULLIF(:p17, 0), NULLIF(:p18, 0), CAST(:p19 AS date), NULLIF(:p20, ''''), ' +
-    '  CASE WHEN :p21 THEN clock_timestamp() END) RETURNING transaction_id',
+    '  CASE WHEN :p21 THEN clock_timestamp() END, NULLIF(:p22, '''')) RETURNING transaction_id',
     [Key, Req.MTI, Copy(Req.F(3) + '000000', 1, 6), TxType, Status, ResponseCode, AuthCode,
      Amount, Req.MTI = '0220', Req.F(41), Req.F(32), Req.F(11), Req.F(37), Req.F(7),
-     CardId, DebitId, CreditId, OriginalId, Business, Copy(Narrative, 1, 120), Status = 'POSTED'], 0);
+     CardId, DebitId, CreditId, OriginalId, Business, Copy(Narrative, 1, 120), Status = 'POSTED',
+     Ctx.OperatorId], 0);
   FTransactionId := Result;
 end;
 
@@ -256,13 +265,89 @@ begin
     '0002977' + Sign + Format('%.12d', [Abs(Bal)]));
 end;
 
+{ On the customer channel, money may only leave (or be looked at in) an
+  account the customer owns. 57 = not permitted to this cardholder. }
+procedure TProcessor.RequireOwnedByCustomer(const A: TAccountInfo);
+begin
+  if Ctx.CustomerCif = '' then
+    Exit;
+  if FDb.ScalarInt('SELECT count(*) FROM accounts a JOIN customers c ON c.customer_id = a.customer_id ' +
+                   ' WHERE a.account_id = :p1 AND c.cif = :p2', [A.AccountId, Ctx.CustomerCif], 0) = 0 then
+    raise EDecline.CreateCode(RC_NOT_PERMITTED_CH,
+      Format('account %s does not belong to customer %s', [A.AccountNumber, Ctx.CustomerCif]));
+  FTrace.Add(Format('OWNERSHIP %s belongs to customer %s', [A.AccountNumber, Ctx.CustomerCif]));
+end;
+
+{ The gates every request passes before it reaches its handler. }
+procedure TProcessor.CheckGates(Req: TIsoMessage);
+var
+  ProcCode, Token: string;
+  Term: TTerminalInfo;
+begin
+  FDb.StartTx;
+  Ctx.Params := LoadParams(FDb);
+  Term := LoadTerminal(FDb, Req.F(41));
+  FDb.Rollback;
+  if Req.MTI = '0800' then
+    Exit;
+  ProcCode := Copy(Req.F(3) + '000000', 1, 6);
+
+  { 1. A bank that has not been installed does nothing but get installed. }
+  if (Ctx.Params.BankStatus <> 'OPEN') and not ((Req.MTI = '0600') and
+     ((ProcCode = '900000') or (ProcCode = '909000') or (ProcCode = '992000'))) then
+    raise EDecline.CreateCode(RC_INOPERATIVE, 'the bank is not installed yet (BANK_STATUS=' +
+      Ctx.Params.BankStatus + '): run the setup first');
+
+  { 2. Who is asking? }
+  Token := KvGet(Req.F(48), 'SES');
+  if Token <> '' then
+    ResolveSession(FDb, Token, FTrace)
+  else if Term.Found and (Term.TerminalClass = 'CONSOLE') and (ProcCode <> '990000') and
+          not ((Ctx.Params.BankStatus <> 'OPEN') and (Req.MTI = '0600')) then
+    raise EDecline.CreateCode(RC_SECURITY, 'the console needs a signed-on operator (SIGNON first)');
+  if (Ctx.OperatorId <> '') and not RoleAllows(Ctx.OperatorRole, Req.MTI, ProcCode) then
+    raise EDecline.CreateCode(RC_SECURITY, Format('operator %s (%s) may not do %s',
+      [Ctx.OperatorId, Ctx.OperatorRole, ActionName(Req.MTI, ProcCode)]));
+
+  { 2b. The customer channel always says which customer it acts for, and
+      that customer must exist and be ACTIVE. The channel authenticated the
+      person; the core decides what that customer may touch. }
+  if Term.Found and (Term.TerminalClass = 'CUSTOMER') then
+  begin
+    Ctx.CustomerCif := Format('%.8d', [StrToInt64Def(KvGet(Req.F(48), 'CIF'), 0)]);
+    if KvGet(Req.F(48), 'CIF') = '' then
+      raise EDecline.CreateCode(RC_SECURITY, 'the customer channel must name the customer (field 48 CIF=)');
+    FDb.StartTx;
+    Token := FDb.ScalarStr('SELECT status FROM customers WHERE cif = :p1', [Ctx.CustomerCif], '');
+    FDb.Rollback;
+    if Token = '' then
+      raise EDecline.CreateCode(RC_SECURITY, 'no customer ' + Ctx.CustomerCif);
+    if Token <> 'ACTIVE' then
+      raise EDecline.CreateCode(RC_NOT_PERMITTED_CH, 'customer ' + Ctx.CustomerCif + ' is ' + Token);
+    FTrace.Add('CUSTOMER ' + Ctx.CustomerCif + ' via ' + Term.TerminalId);
+  end;
+
+  { 3. The payment switch. }
+  if (Ctx.Params.Authorization = 'STOPPED') and ((Req.MTI = '0200') or (Req.MTI = '0220')) then
+    raise EDecline.CreateCode(RC_INOPERATIVE, 'authorizations are stopped by an operator: ' +
+      Ctx.Params.AuthorizationReason);
+end;
+
 function TProcessor.Handle(Req: TIsoMessage): TIsoMessage;
+var
+  Audit: Boolean;
 begin
   FTrace.Clear;
   FTransactionId := 0;
+  Ctx.OperatorId := '';
+  Ctx.OperatorRole := '';
+  Ctx.SessionToken := '';
+  Ctx.CustomerCif := '';
+  CountRequest;
   Result := TIsoMessage.Create;
   Result.MTI := Req.ResponseMTI;
   EchoFields(Req, Result);
+  Audit := False;
   try
     try
       FDb.EnsureConnected;
@@ -275,11 +360,14 @@ begin
       end;
     end;
     TouchTerminal(Req.F(41));
+    Audit := (Req.MTI = '0600') and (Req.F(3) <> '992000');
+    CheckGates(Req);
+    Audit := (Audit or (Ctx.OperatorId <> '')) and (Req.F(3) <> '992000');
     case Req.MTI of
       '0800': HandleNetwork(Req, Result);
       '0200', '0220': HandleFinancial(Req, Result);
       '0400': HandleReversal(Req, Result);
-      '0600': HandleAdmin(FDb, Req, Result, FTrace, FBankCode, FBranchCode);
+      '0600': HandleAdmin(FDb, Req, Result, FTrace);
     else
       raise EDecline.CreateCode(RC_INVALID_TXN, 'unsupported message type ' + Req.MTI);
     end;
@@ -298,6 +386,11 @@ begin
       Result.SetField(39, RC_SYSTEM_ERROR);
     end;
   end;
+  if Audit then
+    if FTrace.Count > 0 then
+      WriteAudit(FDb, Req, Result, FTrace[FTrace.Count - 1])
+    else
+      WriteAudit(FDb, Req, Result, '');
 end;
 
 procedure TProcessor.HandleNetwork(Req, Resp: TIsoMessage);
@@ -391,6 +484,12 @@ begin
           RequireAccountUsable(Dst, 'merchant settlement');
           CustomerSideId := Src.AccountId;
           Narrative := 'POS ' + Term.MerchantName + ' ' + Term.TerminalId;
+          { A per-transaction ceiling for online card purchases (bank
+            parameter CARD_TXN_LIMIT, 0 = none). Offline advices were
+            already approved by the terminal against its own offline limit. }
+          if not Offline and (Ctx.Params.CardTxnLimit > 0) and (Amount > Ctx.Params.CardTxnLimit) then
+            raise EDecline.CreateCode(RC_EXCEEDS_LIMIT, Format('amount %s exceeds the card transaction limit %s',
+              [FormatMoney(Amount), FormatMoney(Ctx.Params.CardTxnLimit)]));
           if Offline and (Amount > Term.OfflineLimit) then
             Step(Format('WARN offline amount %s exceeds terminal offline limit %s',
               [FormatMoney(Amount), FormatMoney(Term.OfflineLimit)]));
@@ -399,24 +498,30 @@ begin
         begin
           Src := LoadAccountByNumber(FDb, Req.F(102));
           RequireCustomerAccountOrPrivileged(Src, Term, 'source (field 102)');
-          Dst := LoadGlAccount(FDb, GL_CASH_VAULT, FBranchCode);
+          Dst := LoadGlAccount(FDb, GL_CASH_VAULT, Ctx.Params.BranchCode);
           RequireAccountUsable(Dst, 'cash vault GL');
           CustomerSideId := Src.AccountId;
           Narrative := 'CASH WITHDRAWAL ' + Term.TerminalId;
+          { the teller's reason, which the customer sees in the app }
+          if KvGet(Req.F(48), 'MEMO') <> '' then
+            Narrative := KvGet(Req.F(48), 'MEMO');
         end;
       'CASH_DEPOSIT':
         begin
-          Src := LoadGlAccount(FDb, GL_CASH_VAULT, FBranchCode);
+          Src := LoadGlAccount(FDb, GL_CASH_VAULT, Ctx.Params.BranchCode);
           RequireAccountUsable(Src, 'cash vault GL');
           Dst := LoadAccountByNumber(FDb, Req.F(103));
           RequireCustomerAccountOrPrivileged(Dst, Term, 'destination (field 103)');
           CustomerSideId := Dst.AccountId;
           Narrative := 'CASH DEPOSIT ' + Term.TerminalId;
+          if KvGet(Req.F(48), 'MEMO') <> '' then
+            Narrative := KvGet(Req.F(48), 'MEMO');
         end;
       'TRANSFER':
         begin
           Src := LoadAccountByNumber(FDb, Req.F(102));
           RequireCustomerAccountOrPrivileged(Src, Term, 'source (field 102)');
+          RequireOwnedByCustomer(Src);
           Dst := LoadAccountByNumber(FDb, Req.F(103));
           RequireCustomerAccountOrPrivileged(Dst, Term, 'destination (field 103)');
           CustomerSideId := Src.AccountId;
@@ -435,6 +540,7 @@ begin
           else
             Src := LoadAccountByNumber(FDb, Req.F(102));
           RequireCustomerAccountOrPrivileged(Src, Term, 'inquired');
+          RequireOwnedByCustomer(Src);
           InsertTransaction(Req, Key, TxType, 'POSTED', RC_APPROVED, '', 0, Card.CardId, 0, 0, 0,
             Business, 'BALANCE INQUIRY ' + Term.TerminalId);
           SetBalanceField(Resp, Src.AccountId);

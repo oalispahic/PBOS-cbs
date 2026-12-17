@@ -1,5 +1,6 @@
-# Core banking system: compiled with Free Pascal, unit tests run during the
-# build (a failing test fails the image), shipped on a slim Debian runtime.
+# Core banking system (cbsd) and the operator console (marex): compiled with
+# Free Pascal, unit tests run during the build (a failing test fails the
+# image), shipped on a slim Debian runtime.
 # Build context is the repository root (the CBS needs spec/).
 
 FROM debian:trixie-slim AS build
@@ -19,6 +20,7 @@ RUN apt-get update \
  && useradd --system --home-dir /var/lib/pbos --shell /usr/sbin/nologin pbos \
  && mkdir -p /var/lib/pbos/journal && chown pbos /var/lib/pbos/journal
 COPY --from=build /src/cbs/bin/cbsd /usr/local/bin/cbsd
+COPY --from=build /src/cbs/bin/marex /usr/local/bin/marex
 COPY spec/iso8583/ /opt/pbos/spec/iso8583/
 ENV CBS_LISTEN_HOST=0.0.0.0 \
     CBS_PORT=7000 \

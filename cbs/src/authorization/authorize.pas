@@ -171,13 +171,17 @@ begin
   if Family = '00' then
     Result := TerminalClass = 'POS'
   else if (Family = '01') or (Family = '21') then
-    Result := TerminalClass = 'TELLER'
+    Result := (TerminalClass = 'TELLER') or (TerminalClass = 'CONSOLE')
   else if Family = '31' then
     Result := True
   else if Family = '40' then
-    Result := (TerminalClass = 'ONLINE') or (TerminalClass = 'TELLER') or (TerminalClass = 'BACKOFFICE')
+    Result := (TerminalClass = 'ONLINE') or (TerminalClass = 'TELLER') or (TerminalClass = 'BACKOFFICE') or
+              (TerminalClass = 'CONSOLE') or (TerminalClass = 'CUSTOMER')
   else if Family[1] = '9' then
-    Result := TerminalClass = 'BACKOFFICE'
+    { the customer app may change the status of its own cards (freeze,
+      unfreeze, cancel) and nothing else administrative }
+    Result := (TerminalClass = 'BACKOFFICE') or (TerminalClass = 'CONSOLE') or
+              ((TerminalClass = 'CUSTOMER') and (ProcessingCode = '940000'))
   else
     Result := False;
 end;
@@ -228,7 +232,8 @@ end;
 procedure RequireCustomerAccountOrPrivileged(const A: TAccountInfo; const T: TTerminalInfo; const Role: string);
 begin
   RequireAccountUsable(A, Role);
-  if (A.AccountClass = 'GL') and (T.TerminalClass <> 'TELLER') and (T.TerminalClass <> 'BACKOFFICE') then
+  if (A.AccountClass = 'GL') and (T.TerminalClass <> 'TELLER') and (T.TerminalClass <> 'BACKOFFICE') and
+     (T.TerminalClass <> 'CONSOLE') then
     raise EDecline.CreateCode(RC_NOT_PERMITTED_CH, Role + ' is an internal GL account');
 end;
 

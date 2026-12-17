@@ -16,7 +16,9 @@ UNIT_DIRS = \
 	-Fu$(SRC)/authorization \
 	-Fu$(SRC)/transactions \
 	-Fu$(SRC)/reconciliation \
-	-Fu$(SRC)/network
+	-Fu$(SRC)/network \
+	-Fu$(SRC)/system \
+	-Fu$(SRC)/console
 
 FPCFLAGS = -Mobjfpc -Sh -O2 -vewn $(UNIT_DIRS) -FU$(BUILD)/
 
@@ -25,16 +27,21 @@ ifeq ($(shell uname -s),Darwin)
 RUN_ENV = CBS_LIBPQ_PATH=$${CBS_LIBPQ_PATH:-$(shell brew --prefix libpq 2>/dev/null)/lib/libpq.5.dylib}
 endif
 
-.PHONY: all build run test clean
+.PHONY: all build run console test clean
 
 all: build
 
 build:
 	mkdir -p $(BIN) $(BUILD)
 	$(FPC) $(FPCFLAGS) -o$(BIN)/$(PROJECT) $(SRC)/main.pas
+	$(FPC) $(FPCFLAGS) -o$(BIN)/marex $(SRC)/console/marex.pas
 
 run: build
 	CBS_SPEC_PATH=../spec/iso8583/fields.json $(RUN_ENV) ./$(BIN)/$(PROJECT)
+
+# The operator console against a locally running CBS (see docs/console.md).
+console: build
+	CBS_SPEC_PATH=../spec/iso8583/fields.json $(RUN_ENV) ./$(BIN)/marex
 
 # Unit tests (no database needed): account numbers, Luhn, ISO 8583 codec.
 test:

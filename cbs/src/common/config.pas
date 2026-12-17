@@ -18,8 +18,9 @@ type
     DbPassword: string;
     SpecPath: string;
     JournalDir: string;
-    BankCode: string;
-    BranchCode: string;
+    { CBS_DANGER_ZONE=1 allows "scrap the bank" (0600 / 909000). Leave it
+      off once the bank holds anything you care about. }
+    DangerZone: Boolean;
     { Path or file name of the PostgreSQL client library. Empty = let SQLdb
       look for its default name ("libpq.so" / "libpq.dylib"). Debian ships
       only libpq.so.5, and macOS hides Homebrew's copy, so set it there. }
@@ -50,8 +51,7 @@ begin
   Result.DbPassword := Env('CBS_DB_PASSWORD', '');
   Result.SpecPath   := Env('CBS_SPEC_PATH', '../spec/iso8583/fields.json');
   Result.JournalDir := Env('CBS_JOURNAL_DIR', './journal');
-  Result.BankCode   := Env('CBS_BANK_CODE', '777');
-  Result.BranchCode := Env('CBS_BRANCH_CODE', '001');
+  Result.DangerZone := Env('CBS_DANGER_ZONE', '0') = '1';
   Result.LibPqPath  := Env('CBS_LIBPQ_PATH', '');
 end;
 

@@ -19,7 +19,7 @@ procedure RunServer(const Host: string; Port: Integer);
 implementation
 
 uses SyncObjs, sockets, {$IFDEF UNIX}BaseUnix, Unix,{$ENDIF}
-     Logger, Wire, Iso8583, CbsErrors, Processor, MsgLog, CbsState;
+     Logger, Wire, Iso8583, CbsErrors, Processor, MsgLog, CbsState, SysState;
 
 type
   TConnectionThread = class(TThread)
@@ -90,6 +90,7 @@ begin
     end;
 
     LogMessage('IN', FPeer, Req, '', -1, 0);
+    LogDebug('msg_in_fields', ['peer', FPeer, 'fields', Req.Summary]);
     T0 := MicroNow;
     Resp := Processor_.Handle(Req);
     Elapsed := MicroNow - T0;
@@ -107,6 +108,8 @@ begin
       end;
     end;
     LogMessage('OUT', FPeer, Resp, Processor_.TraceText, Elapsed, Processor_.LastTransactionId);
+    LogDebug('msg_out_trace', ['peer', FPeer, 'fields', Resp.Summary, 'trace',
+      StringReplace(Processor_.TraceText, LineEnding, ' | ', [rfReplaceAll])]);
   finally
     Req.Free;
     Resp.Free;
@@ -118,6 +121,7 @@ var
   Raw, Answer: string;
 begin
   LogInfo('conn_open', ['peer', FPeer]);
+  ConnectionOpened(FPeer);
   try
     try
       while not Terminated do
@@ -143,6 +147,7 @@ begin
     end;
   finally
     LogInfo('conn_close', ['peer', FPeer]);
+    ConnectionClosed(FPeer);
     FStream.Free;
   end;
 end;

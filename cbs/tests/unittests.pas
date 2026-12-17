@@ -122,6 +122,15 @@ begin
   Check(KvGet('uid=04a1b2c3', 'UID') = '04a1b2c3', 'keys are case-insensitive');
 end;
 
+procedure TestSecretMasking;
+begin
+  WriteLn('Secrets never reach a log');
+  Check(MaskedValue(48, 'OPR=OMAR;PWD=hunter22;SES=0123abcd') = 'OPR=OMAR;PWD=****;SES=****',
+    'field 48 password and session token are masked');
+  Check(MaskedValue(48, 'FIRST=OMAR;LAST=X') = 'FIRST=OMAR;LAST=X', 'other field 48 data is untouched');
+  Check(MaskedValue(2, '7770010000000010') = '777001******0010', 'PAN is masked');
+end;
+
 begin
   if ParamCount < 1 then
   begin
@@ -133,6 +142,7 @@ begin
   TestCards;
   TestIso;
   TestKv;
+  TestSecretMasking;
   WriteLn;
   WriteLn(Format('%d passed, %d failed', [Passed, Failed]));
   if Failed > 0 then

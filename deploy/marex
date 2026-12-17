@@ -1,0 +1,17 @@
+#!/bin/sh
+# The MAREX operator console, on the server that runs the stack.
+#
+#   ./deploy/marex                 line mode
+#   ./deploy/marex -s              full-screen mode
+#   ./deploy/marex ACCT 0192       one command, then exit
+#   ./deploy/marex setup --file - < bank-setup.ini
+#
+# Tip: ln -s "$PWD/deploy/marex" /usr/local/bin/marex   and just type: marex
+# It runs the console in a throwaway container on the stack's network.
+set -e
+cd "$(dirname "$(readlink -f "$0")")/.."
+if [ -t 0 ] && [ -t 1 ]; then
+  exec docker compose run --rm --quiet-pull console "$@"
+else
+  exec docker compose run --rm -T --quiet-pull console "$@"
+fi
