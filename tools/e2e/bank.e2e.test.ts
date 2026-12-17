@@ -14,6 +14,7 @@ import {
   IsoLink, IsoMessage, messages, sender, ADMIN, parseKv, parseBalances, encodeFrame, FrameDecoder,
   type Exchange,
 } from '@pbos/iso8583';
+import { ensureInstalled, type BankIdentity } from './bank-install.ts';
 
 const CBS_HOST = process.env.CBS_HOST ?? '127.0.0.1';
 const CBS_PORT = Number(process.env.CBS_PORT ?? 7000);
@@ -31,6 +32,7 @@ const online = sender('WEB00001', '2');
 const suffix = randomBytes(2).toString('hex').toUpperCase();
 const tid = `E2E${suffix}`.slice(0, 8);
 const state: Record<string, string> = {};
+let bank: BankIdentity;
 
 async function send(link: IsoLink, m: IsoMessage): Promise<Exchange> {
   return link.request(m);
@@ -60,6 +62,7 @@ before(async () => {
   cbs.connect();
   await waitUp(cbs);
   if (pos !== cbs) { pos.connect(); await waitUp(pos); }
+  bank = await ensureInstalled(cbs);
 });
 after(() => { cbs.close(); if (pos !== cbs) pos.close(); });
 
@@ -76,12 +79,12 @@ test('back-office opens the bank: customers, accounts, cards, a merchant termina
     state[`${who}Cif`] = parseKv(c.response.f(48)).CIF;
     const a = await admin(ADMIN.OPEN_ACCOUNT, { f48: { CIF: state[`${who}Cif`] } });
     state[`${who}Acct`] = a.response.f(102);
-    assert.match(state[`${who}Acct`], /^BA\d{2}777001\d{10}$/);
+    assert.match(state[`${who}Acct`], new RegExp(`^BA\\d{2}${bank.bank}${bank.branch}\\d{10}$`));
   }
   state.omarUid = randomBytes(4).toString('hex').toUpperCase();
   const card = await admin(ADMIN.ISSUE_CARD, { account: state.omarAcct, f48: { UID: state.omarUid } });
   state.omarPan = card.response.f(2);
-  assert.match(state.omarPan, /^777001\d{10}$/);
+  assert.match(state.omarPan, new RegExp(`^${bank.bin}\\d{10}$`));
 
   await admin(ADMIN.REGISTER_TERMINAL, {
     f48: { TID: tid, CLASS: 'POS', MERCHANT: `M${suffix}`, MERCHANT_NAME: `ADNAN BAR ${suffix}`, SETTLEMENT: state.adnanAcct, OFFLINE_LIMIT: 2000 },
@@ -89,7 +92,7 @@ test('back-office opens the bank: customers, accounts, cards, a merchant termina
 });
 
 test('money enters the bank: opening capital transfer and a teller cash deposit', async () => {
-  const t = await send(cbs, messages.transfer(backoffice, 'GL30001001', state.omarAcct, 10000, 'OPENING ALLOWANCE'));
+  const t = await send(cbs, messages.transfer(backoffice, bank.capitalGl, state.omarAcct, 10000, 'OPENING ALLOWANCE'));
   assert.equal(rc(t), '00');
   const d = await send(cbs, messages.deposit(teller, state.adnanAcct, 2000));
   assert.equal(rc(d), '00');
@@ -120,7 +123,8 @@ test('idempotency: the same request resent is answered from history, not charged
 });
 
 test('insufficient funds is declined with 51 and nothing moves', async () => {
-  const e = await send(pos, messages.purchase(posSender(), { pan: state.omarPan }, 50000));
+  // one fening more than the balance: still under any sensible card limit (61)
+  const e = await send(pos, messages.purchase(posSender(), { pan: state.omarPan }, 8751));
   assert.equal(rc(e), '51');
   assert.equal(await balanceOf(state.omarAcct), 8750);
 });
@@ -175,7 +179,7 @@ test('a blocked card is declined with 62; lost cards can never be reactivated', 
 });
 
 test('authorization rules: channels can only do what their class allows', async () => {
-  const fromGl = await send(cbs, messages.transfer(online, 'GL30001001', state.omarAcct, 100));
+  const fromGl = await send(cbs, messages.transfer(online, bank.capitalGl, state.omarAcct, 100));
   assert.equal(rc(fromGl), '57', 'online channel may not touch GL accounts');
   const tellerPurchase = await send(cbs, messages.purchase(teller, { pan: state.omarPan }, 100));
   assert.equal(rc(tellerPurchase), '58', 'teller terminal may not do card purchases');
