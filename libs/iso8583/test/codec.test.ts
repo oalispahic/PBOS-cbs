@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { IsoMessage, IsoFormatError, FrameDecoder, encodeFrame, parseBalances, toMinor, formatMinor, makeRrn, maskedValue } from '../src/index.ts';
+import { IsoMessage, IsoFormatError, FrameDecoder, encodeFrame, parseBalances, toMinor, formatMinor, makeRrn, maskedValue, kv, parseKv } from '../src/index.ts';
 
 test('0800 echo packs to the same bytes as the Pascal CBS (classic 8220/0400 bitmap)', () => {
   const m = new IsoMessage('0800', { 7: '1216224420', 11: '42', 70: '301' });
@@ -52,4 +52,10 @@ test('secrets in field 48 are masked for logs and the UI', () => {
   assert.equal(maskedValue(48, 'FIRST=OMAR'), 'FIRST=OMAR');
   const m = new IsoMessage('0600', { 3: '990000', 48: 'OPR=OMAR;PWD=hunter22' });
   assert.equal(m.toObject().fields['48'], 'OPR=OMAR;PWD=****');
+});
+
+test('a ; in a field 48 value cannot smuggle in another key', () => {
+  const f48 = kv({ CIF: '00000001', TO_ALIAS: 'adnan', MEMO: 'pizza;CIF=00000002;TO_ALIAS=thief' });
+  assert.equal(f48, 'CIF=00000001;TO_ALIAS=adnan;MEMO=pizza,CIF=00000002,TO_ALIAS=thief');
+  assert.deepEqual(parseKv(f48), { CIF: '00000001', TO_ALIAS: 'adnan', MEMO: 'pizza,CIF=00000002,TO_ALIAS=thief' });
 });

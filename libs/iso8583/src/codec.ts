@@ -173,10 +173,15 @@ export class IsoMessage {
 }
 
 /** Field 48 convention: KEY=VALUE;KEY=VALUE */
+/**
+ * Field 48 KEY=VALUE;KEY=VALUE. A ';' inside a value would start a new pair,
+ * so a note typed by a customer could smuggle in a key (";CIF=..."):
+ * values never keep one, it becomes ','.
+ */
 export function kv(pairs: Record<string, string | number | undefined>): string {
   return Object.entries(pairs)
     .filter(([, v]) => v !== undefined && v !== '')
-    .map(([k, v]) => `${k}=${v}`)
+    .map(([k, v]) => `${k}=${String(v).replace(/;/g, ',')}`)
     .join(';');
 }
 
