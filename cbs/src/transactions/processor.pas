@@ -42,6 +42,7 @@ type
     FTransactionId: Int64;
     procedure CheckGates(Req: TIsoMessage);
     procedure RequireOwnedByCustomer(const A: TAccountInfo);
+    procedure CheckAppLimits(Resp: TIsoMessage; const Src: TAccountInfo; Amount: Int64; const Business: string);
     procedure Step(const S: string);
     function BusinessDate: string;
     function NewAuthCode: string;
@@ -70,7 +71,7 @@ function TxTypeName(const ProcessingCode: string): string;
 
 implementation
 
-uses sqldb, KvData, AdminOps, Logger, SysState, SysOps;
+uses sqldb, KvData, AdminOps, Logger, SysState, SysOps, PayTags, TagNames;
 
 const
   GL_CASH_VAULT = '10001';
@@ -278,6 +279,40 @@ begin
   FTrace.Add(Format('OWNERSHIP %s belongs to customer %s', [A.AccountNumber, Ctx.CustomerCif]));
 end;
 
+{ What a customer may send from the app: P2P_TXN_LIMIT per payment and
+  P2P_DAILY_LIMIT per customer per business day (0 = none). Only POSTED
+  app transfers count: a reversed one gave its money back. On a decline,
+  field 48 tells the app which limit and how much is left. }
+procedure TProcessor.CheckAppLimits(Resp: TIsoMessage; const Src: TAccountInfo; Amount: Int64; const Business: string);
+var
+  Sent: Int64;
+begin
+  if (Ctx.Params.P2PTxnLimit > 0) and (Amount > Ctx.Params.P2PTxnLimit) then
+  begin
+    Resp.SetField(48, Format('REASON=TXN_LIMIT;LIMIT=%d', [Ctx.Params.P2PTxnLimit]));
+    raise EDecline.CreateCode(RC_EXCEEDS_LIMIT, Format('%s is more than the app payment limit %s',
+      [FormatMoney(Amount), FormatMoney(Ctx.Params.P2PTxnLimit)]));
+  end;
+  if Ctx.Params.P2PDailyLimit <= 0 then
+    Exit;
+  Sent := FDb.ScalarInt(
+    'SELECT COALESCE(sum(t.amount), 0)::bigint FROM transactions t ' +
+    '  JOIN terminals tm ON tm.terminal_id = t.terminal_id ' +
+    '  JOIN accounts a ON a.account_id = t.debit_account_id ' +
+    ' WHERE tm.terminal_class = ''CUSTOMER'' AND t.tx_type = ''TRANSFER'' AND t.status = ''POSTED'' ' +
+    '   AND t.business_date = CAST(:p1 AS date) ' +
+    '   AND a.customer_id = (SELECT customer_id FROM accounts WHERE account_id = :p2)', [Business, Src.AccountId], 0);
+  Step(Format('APP LIMITS sent today %s + %s of %s (per payment %s)', [FormatMoney(Sent), FormatMoney(Amount),
+    FormatMoney(Ctx.Params.P2PDailyLimit), FormatMoney(Ctx.Params.P2PTxnLimit)]));
+  if Sent + Amount > Ctx.Params.P2PDailyLimit then
+  begin
+    Resp.SetField(48, Format('REASON=DAILY_LIMIT;LIMIT=%d;LEFT=%d', [Ctx.Params.P2PDailyLimit,
+      Ctx.Params.P2PDailyLimit - Sent]));
+    raise EDecline.CreateCode(RC_EXCEEDS_LIMIT, Format('daily app limit %s: %s already sent today',
+      [FormatMoney(Ctx.Params.P2PDailyLimit), FormatMoney(Sent)]));
+  end;
+end;
+
 { The gates every request passes before it reaches its handler. }
 procedure TProcessor.CheckGates(Req: TIsoMessage);
 var
@@ -428,7 +463,7 @@ procedure TProcessor.HandleFinancial(Req, Resp: TIsoMessage);
 const
   Required: array[0..4] of Integer = (3, 7, 11, 37, 41);
 var
-  ProcCode, Key, TxType, Narrative, Business: string;
+  ProcCode, Key, TxType, Narrative, Business, ToTag: string;
   Amount, TxId, CustomerSideId: Int64;
   Offline: Boolean;
   Term: TTerminalInfo;
@@ -522,10 +557,32 @@ begin
           Src := LoadAccountByNumber(FDb, Req.F(102));
           RequireCustomerAccountOrPrivileged(Src, Term, 'source (field 102)');
           RequireOwnedByCustomer(Src);
-          Dst := LoadAccountByNumber(FDb, Req.F(103));
-          RequireCustomerAccountOrPrivileged(Dst, Term, 'destination (field 103)');
+          { The payee: a payment tag (field 48 TO_ALIAS=) or an account
+            number (field 103). The customer channel pays other people only
+            through the tag directory; by account number it can only move
+            money between the customer's own accounts. }
+          ToTag := NormaliseTag(KvGet(Req.F(48), 'TO_ALIAS'));
+          if ToTag <> '' then
+          begin
+            if Req.Has(103) then
+              raise EDecline.CreateCode(RC_FORMAT_ERROR, 'send either field 103 or TO_ALIAS, not both');
+            Dst := LoadAccountById(FDb, ResolveTag(FDb, ToTag, FTrace));
+            RequireCustomerAccountOrPrivileged(Dst, Term, 'payee');
+          end
+          else
+          begin
+            Dst := LoadAccountByNumber(FDb, Req.F(103));
+            RequireCustomerAccountOrPrivileged(Dst, Term, 'destination (field 103)');
+            if Ctx.CustomerCif <> '' then
+              RequireOwnedByCustomer(Dst);
+          end;
+          if Ctx.CustomerCif <> '' then
+            CheckAppLimits(Resp, Src, Amount, Business);
           CustomerSideId := Src.AccountId;
           Narrative := 'TRANSFER ' + Src.AccountNumber + ' > ' + Dst.AccountNumber;
+          { paid by tag: neither side learns the other's account number }
+          if ToTag <> '' then
+            Narrative := 'PAYMENT TO @' + ToTag;
           if KvGet(Req.F(48), 'MEMO') <> '' then
             Narrative := KvGet(Req.F(48), 'MEMO');
         end;

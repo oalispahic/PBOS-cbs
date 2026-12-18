@@ -10,6 +10,7 @@ unit AdminOps;
     950000  register terminal   41: new TID; 48: CLASS=POS;MERCHANT=..;MERCHANT_NAME=..;
                                     SETTLEMENT=<account>;OFFLINE_LIMIT=<minor units>
     960000  run reconciliation                                       -> 48: STATUS=..;BREAKS=..
+    970000  payment tag (@omar)        48: CIF=..;ACTION=SET|RELEASE;ALIAS=..  (transactions/paytags.pas)
     9x0000  installation, operators and system control: see system/sysops.pas
 
   The terminal that sends a 0600 is the back-office (field 41 = BACKOFF1)
@@ -27,7 +28,7 @@ procedure HandleAdmin(Db: TDb; Req, Resp: TIsoMessage; Trace: TStrings);
 
 implementation
 
-uses sqldb, CbsErrors, KvData, Authorize, AccountNumbers, CardNumbers, Recon, Posting, SysState, SysOps;
+uses sqldb, CbsErrors, KvData, Authorize, AccountNumbers, CardNumbers, Recon, Posting, SysState, SysOps, PayTags;
 
 function Required48(Req: TIsoMessage; const Key: string; MaxLen: Integer): string;
 begin
@@ -258,6 +259,7 @@ begin
     '940000': ChangeCardStatus(Db, Req, Resp, Trace);
     '950000': RegisterTerminal(Db, Req, Resp, Trace, BranchCode);
     '960000': Reconcile(Db, Resp, Trace);
+    '970000': MaintainTag(Db, Req, Resp, Trace);
   else
     raise EDecline.CreateCode(RC_INVALID_TXN, 'unknown administrative code ' + ProcCode);
   end;

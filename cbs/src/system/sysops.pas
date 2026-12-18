@@ -83,6 +83,7 @@ begin
     '940000': Result := 'CHANGE CARD STATUS';
     '950000': Result := 'REGISTER TERMINAL';
     '960000': Result := 'RECONCILIATION';
+    '970000': Result := 'PAYMENT TAG';
     '990000': Result := 'SIGN-ON';
     '991000': Result := 'SIGN-OFF';
     '992000': Result := 'SYSTEM STATUS';
@@ -117,7 +118,7 @@ begin
     if (MTI = '0200') or (MTI = '0400') then
       Exit(True);
     if MTI = '0600' then
-      Exit(((ProcCode >= '910000') and (ProcCode <= '959999')) or (ProcCode = '993000'));
+      Exit(((ProcCode >= '910000') and (ProcCode <= '959999')) or (ProcCode = '970000') or (ProcCode = '993000'));
   end;
   Result := False;
 end;
@@ -557,9 +558,10 @@ var
 begin
   Param := UpperCase(Need(Req, 'PARAM'));
   Value := Need(Req, 'VALUE');
-  if (Param <> 'CARD_TXN_LIMIT') and (Param <> 'DEFAULT_OFFLINE_LIMIT') and (Param <> 'CARD_VALIDITY_MONTHS') then
+  if (Param <> 'CARD_TXN_LIMIT') and (Param <> 'DEFAULT_OFFLINE_LIMIT') and (Param <> 'CARD_VALIDITY_MONTHS') and
+     (Param <> 'P2P_TXN_LIMIT') and (Param <> 'P2P_DAILY_LIMIT') then
     raise EDecline.CreateCode(RC_INVALID_TXN, Param + ' cannot be changed after installation ' +
-      '(changeable: CARD_TXN_LIMIT, DEFAULT_OFFLINE_LIMIT, CARD_VALIDITY_MONTHS)');
+      '(changeable: CARD_TXN_LIMIT, DEFAULT_OFFLINE_LIMIT, CARD_VALIDITY_MONTHS, P2P_TXN_LIMIT, P2P_DAILY_LIMIT)');
   if not IsDigits(Value) then
     raise EDecline.CreateCode(RC_FORMAT_ERROR, 'VALUE must be a whole number (amounts in minor units)');
   N := StrToInt64(Value);

@@ -660,10 +660,13 @@ var
   Q: TSQLQuery;
   Rows: TStringList;
 begin
-  Q := Query('SELECT cif, first_name || '' '' || last_name, branch_code, status, to_char(created_at, ''YYYY-MM-DD'') ' +
-             '  FROM customers WHERE cif = :p1', [Cif]);
+  Q := Query('SELECT cif, first_name || '' '' || last_name, branch_code, status, to_char(created_at, ''YYYY-MM-DD''), ' +
+             '       COALESCE((SELECT ''@'' || pa.alias FROM payment_aliases pa ' +
+             '                  WHERE pa.customer_id = c.customer_id AND pa.status = ''ACTIVE''), ''(none)'') ' +
+             '  FROM customers c WHERE cif = :p1', [Cif]);
   try
     O.Add(' CUSTOMER ' + Q.Fields[0].AsString + '  ' + Q.Fields[1].AsString);
+    Line(O, 'Payment tag', Q.Fields[5].AsString);
     Line(O, 'Branch', Q.Fields[2].AsString);
     Line(O, 'Status', Q.Fields[3].AsString);
     Line(O, 'Customer since', Q.Fields[4].AsString);
@@ -722,8 +725,10 @@ begin
                '       COALESCE(sum(b.posted_balance), 0)::bigint ' +
                '  FROM customers c LEFT JOIN accounts a ON a.customer_id = c.customer_id ' +
                '  LEFT JOIN account_balances b ON b.account_id = a.account_id ' +
-               ' WHERE (:p1 = '''' OR c.cif = lpad(:p2, 8, ''0'') OR (c.first_name || '' '' || c.last_name) ILIKE ''%'' || :p3 || ''%'') ' +
-               ' GROUP BY c.customer_id ORDER BY c.cif LIMIT 200', [S, S, S]);
+               ' WHERE (:p1 = '''' OR c.cif = lpad(:p2, 8, ''0'') OR (c.first_name || '' '' || c.last_name) ILIKE ''%'' || :p3 || ''%'' ' +
+               '        OR c.customer_id IN (SELECT customer_id FROM payment_aliases ' +
+               '                              WHERE status = ''ACTIVE'' AND alias = lower(ltrim(:p4, ''@'')))) ' +
+               ' GROUP BY c.customer_id ORDER BY c.cif LIMIT 200', [S, S, S, S]);
     try
       while not Q.EOF do
       begin
@@ -1329,10 +1334,34 @@ var
 begin
   Req := Financial('400000', ToMinor(Arg(A, 'AMOUNT')));
   Req.SetField(102, ResolveAccount(Arg(A, 'FROM')));
-  Req.SetField(103, ResolveAccount(Arg(A, 'TO')));
-  if Arg(A, 'MEMO') <> '' then
-    Req.SetField(48, Kv(['MEMO', Copy(Arg(A, 'MEMO'), 1, 100)]));
+  { "@adnan": pay a payment tag, the core finds the account }
+  if Copy(Trim(Arg(A, 'TO')), 1, 1) = '@' then
+    Req.SetField(48, Kv(['TO_ALIAS', Trim(Arg(A, 'TO')), 'MEMO', Copy(Arg(A, 'MEMO'), 1, 100)]))
+  else
+  begin
+    Req.SetField(103, ResolveAccount(Arg(A, 'TO')));
+    if Arg(A, 'MEMO') <> '' then
+      Req.SetField(48, Kv(['MEMO', Copy(Arg(A, 'MEMO'), 1, 100)]));
+  end;
   SendAndShow(Req, 'TRANSFER', O);
+end;
+
+{ TAG <cif> <@tag> [account]  or  TAG <cif> RELEASE }
+procedure CmdTag(A: TStringList; O: TStrings);
+var
+  Tag, Acct: string;
+begin
+  Tag := Trim(Arg(A, 'TAG'));
+  if SameText(Tag, 'RELEASE') then
+    SendAndShow(Admin('970000', Kv(['CIF', Arg(A, 'CIF'), 'ACTION', 'RELEASE'])), 'PAYMENT TAG', O)
+  else
+  begin
+    Acct := Arg(A, 'ACCOUNT');
+    if Acct <> '' then
+      Acct := ResolveAccount(Acct);
+    SendAndShow(Admin('970000', Kv(['CIF', Arg(A, 'CIF'), 'ACTION', 'SET', 'ALIAS', Tag, 'ACCOUNT', Acct])),
+      'PAYMENT TAG', O);
+  end;
 end;
 
 procedure CmdBalance(A: TStringList; O: TStrings);
@@ -1470,7 +1499,8 @@ begin
       end;
       O.Add(' BANK PARAMETERS');
       Grid(O, ['NAME', 'VALUE', 'CHANGED'], Rows, []);
-      O.Add('  Changeable: CARD_TXN_LIMIT and DEFAULT_OFFLINE_LIMIT (BAM), CARD_VALIDITY_MONTHS.');
+      O.Add('  Changeable: CARD_TXN_LIMIT, DEFAULT_OFFLINE_LIMIT, P2P_TXN_LIMIT, P2P_DAILY_LIMIT (BAM),');
+      O.Add('  CARD_VALIDITY_MONTHS.');
       O.Add('  Example: PARM CARD_TXN_LIMIT 150.00   (0 = no limit)');
     finally
       Rows.Free;
@@ -1482,7 +1512,7 @@ begin
   V := Arg(A, 'VALUE');
   if V = '' then
     raise EConsole.Create('GIVE A VALUE, E.G. PARM ' + P + ' 150.00');
-  if (P = 'CARD_TXN_LIMIT') or (P = 'DEFAULT_OFFLINE_LIMIT') then
+  if (P = 'CARD_TXN_LIMIT') or (P = 'DEFAULT_OFFLINE_LIMIT') or (P = 'P2P_TXN_LIMIT') or (P = 'P2P_DAILY_LIMIT') then
     V := IntToStr(ToMinor(V));
   SendAndShow(Admin('998000', Kv(['PARAM', P, 'VALUE', V])), 'SET PARAMETER', O);
 end;
@@ -1670,6 +1700,10 @@ begin
     'Generates an IBAN-shaped number with MOD 97-10 check digits.', True, @CmdOpenAccount,
     [Fld('CIF', 'Customer CIF', True), Fld('TITLE', 'Account title', False)]);
 
+  Reg('PTAG', 'TAG', '2', 'Set or release a customer''s payment tag (@name)', '0600/970000',
+    'Friends pay each other by tag in the app. RELEASE frees it; nobody else can take it for 90 days.', True, @CmdTag,
+    [Fld('CIF', 'Customer CIF', True), Fld('TAG', '@tag, or RELEASE', True), Fld('ACCOUNT', 'Pays into (default: first account)', False)]);
+
   Reg('CDIS', 'ISSUECARD', '3', 'Issue a card on an account', '0600/930000',
     'PAN = BIN + sequence + Luhn digit; links the RFID/NFC tag UID to it.', True, @CmdIssueCard,
     [Fld('ACCOUNT', 'Account (or last digits)', True), Fld('UID', 'RFID/NFC UID (hex)', False),
@@ -1685,9 +1719,10 @@ begin
   Reg('CWDL', 'WITHDRAW', '4', 'Cash withdrawal', '0200/010000',
     'Debit the customer (funds checked), credit the vault. The reason is shown in the customer''s app.', True, @CmdWithdraw,
     [Fld('ACCOUNT', 'Account (or last digits)', True), Fld('AMOUNT', 'Amount in BAM', True), Fld('MEMO', 'Reason (customer sees it)', False)]);
-  Reg('XFER', 'TRANSFER', '4', 'Transfer between accounts', '0200/400000',
-    'Field 102 to field 103. GL accounts allowed from the console (a staff privilege).', True, @CmdTransfer,
-    [Fld('FROM', 'From account', True), Fld('TO', 'To account', True), Fld('AMOUNT', 'Amount in BAM', True),
+  Reg('XFER', 'TRANSFER', '4', 'Transfer between accounts, or to a payment tag', '0200/400000',
+    'Field 102 to field 103, or to @tag (48 TO_ALIAS=). GL accounts allowed from the console (a staff privilege).',
+    True, @CmdTransfer,
+    [Fld('FROM', 'From account', True), Fld('TO', 'To account or @tag', True), Fld('AMOUNT', 'Amount in BAM', True),
      Fld('MEMO', 'Memo', False)]);
   Reg('BALQ', 'BALANCE', '4', 'Balance inquiry through the core', '0200/310000',
     'Asks the CBS (not the database) for the balance; recorded like any financial request.', True, @CmdBalance,

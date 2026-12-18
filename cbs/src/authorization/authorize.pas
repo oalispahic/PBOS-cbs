@@ -179,9 +179,9 @@ begin
               (TerminalClass = 'CONSOLE') or (TerminalClass = 'CUSTOMER')
   else if Family[1] = '9' then
     { the customer app may change the status of its own cards (freeze,
-      unfreeze, cancel) and nothing else administrative }
+      unfreeze, cancel) and its own payment tag, nothing else administrative }
     Result := (TerminalClass = 'BACKOFFICE') or (TerminalClass = 'CONSOLE') or
-              ((TerminalClass = 'CUSTOMER') and (ProcessingCode = '940000'))
+              ((TerminalClass = 'CUSTOMER') and ((ProcessingCode = '940000') or (ProcessingCode = '970000')))
   else
     Result := False;
 end;

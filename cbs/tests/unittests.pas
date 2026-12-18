@@ -5,7 +5,7 @@ program unittests;
 
 {$mode objfpc}{$H+}
 
-uses SysUtils, IsoSpec, Iso8583, CbsErrors, AccountNumbers, CardNumbers, KvData;
+uses SysUtils, IsoSpec, Iso8583, CbsErrors, AccountNumbers, CardNumbers, KvData, TagNames;
 
 var
   Passed: Integer = 0;
@@ -122,6 +122,23 @@ begin
   Check(KvGet('uid=04a1b2c3', 'UID') = '04a1b2c3', 'keys are case-insensitive');
 end;
 
+procedure TestTags;
+begin
+  Check(NormaliseTag('  @Omar.K ') = 'omar.k', 'tag: @ and case are dropped');
+  Check(TagProblem('omar') = '', 'tag: omar is fine');
+  Check(TagProblem('adnan.k_99') = '', 'tag: dots, underscores and digits are fine');
+  Check(TagProblem('om') = 'FORMAT', 'tag: 2 characters is too short');
+  Check(TagProblem('abcdefghijklmnopqrstu') = 'FORMAT', 'tag: 21 characters is too long');
+  Check(TagProblem('.omar') = 'FORMAT', 'tag: cannot start with a dot');
+  Check(TagProblem('omar_') = 'FORMAT', 'tag: cannot end with an underscore');
+  Check(TagProblem('om..ar') = 'FORMAT', 'tag: no two dots in a row');
+  Check(TagProblem('om ar') = 'FORMAT', 'tag: no spaces');
+  Check(TagProblem('omár') = 'FORMAT', 'tag: ASCII only');
+  Check(TagProblem('Omar') = 'FORMAT', 'tag: must be normalised first');
+  Check(TagProblem('bank') = 'RESERVED', 'tag: bank is reserved');
+  Check(TagProblem('admin') = 'RESERVED', 'tag: admin is reserved');
+end;
+
 procedure TestSecretMasking;
 begin
   WriteLn('Secrets never reach a log');
@@ -142,6 +159,7 @@ begin
   TestCards;
   TestIso;
   TestKv;
+  TestTags;
   TestSecretMasking;
   WriteLn;
   WriteLn(Format('%d passed, %d failed', [Passed, Failed]));

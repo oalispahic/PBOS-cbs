@@ -31,6 +31,8 @@ type
     CardValidityMonths: Integer;
     CardTxnLimit: Int64;         { 0 = no limit }
     DefaultOfflineLimit: Int64;
+    P2PTxnLimit: Int64;          { customer app payments: per payment, 0 = no limit }
+    P2PDailyLimit: Int64;        { ... and per customer per business day }
     Authorization: string;       { OPEN or STOPPED }
     AuthorizationReason: string;
   end;
@@ -82,6 +84,8 @@ begin
   Result.CardValidityMonths := 48;
   Result.CardTxnLimit := 0;
   Result.DefaultOfflineLimit := 2000;
+  Result.P2PTxnLimit := 0;
+  Result.P2PDailyLimit := 0;
   Result.Authorization := 'OPEN';
   Result.AuthorizationReason := '';
   Q := Db.Open('SELECT name, value FROM bank_parameters', []);
@@ -99,6 +103,8 @@ begin
         'CARD_VALIDITY_MONTHS':  Result.CardValidityMonths := StrToIntDef(V, 48);
         'CARD_TXN_LIMIT':        Result.CardTxnLimit := StrToInt64Def(V, 0);
         'DEFAULT_OFFLINE_LIMIT': Result.DefaultOfflineLimit := StrToInt64Def(V, 2000);
+        'P2P_TXN_LIMIT':         Result.P2PTxnLimit := StrToInt64Def(V, 0);
+        'P2P_DAILY_LIMIT':       Result.P2PDailyLimit := StrToInt64Def(V, 0);
         'AUTHORIZATION':         Result.Authorization := V;
         'AUTHORIZATION_REASON':  Result.AuthorizationReason := V;
       end;
