@@ -251,9 +251,19 @@ Three ideas from modern payments, all in the PBOS app's *Send*:
 Plus the old one from section 7: **idempotency**. The app makes one key per
 payment, so a double tap or a retry after a timeout still pays once.
 
+**QR codes and quishing.** Most real-time payment systems put the payee
+into a QR code: PIX in Brazil, UPI in India, the EPC code on SEPA invoices.
+The fraud that came with them is **quishing**: a fake code pasted over a real
+one, leading to a look-alike site that asks for credentials. The defences
+are the ones above: the app only reads codes for its own address, confirms
+the payee's name, and the PIN is never typed anywhere else. A code only
+fills in the payment; it never approves it.
+
 **See it:** `transactions/paytags.pas` and the `TRANSFER` branch of
 `HandleFinancial` in the CBS; `POST /payments` in `ibank/src/routes.ts`;
-[customer-app.md §10](customer-app.md#10-paying-friends-tags-and-send).
+`ibank/public/js/paylink.js` for pay links;
+[customer-app.md §10](customer-app.md#10-paying-friends-tags-and-send) and
+[§11](customer-app.md#11-qr-codes-pay-links-and-nfc-stickers).
 
 ## Further reading
 

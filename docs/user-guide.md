@@ -526,7 +526,15 @@ the narrative set to the note (or `PAYMENT TO @tag`). If a friend says "it
 didn't go through": look it up by the reference in their app (`IB…`); a
 second try with the same payment never pays twice.
 
-Details: [customer-app.md §10](customer-app.md#10-paying-friends-tags-and-send).
+Instead of typing a tag, a friend can show their **QR code** (Home → *Get
+paid*, with an amount and note if they like) and the other scans it (Home →
+*Scan*); or send it as a link (`…/pay/@adnan?amount=12.50`). Either way the
+app opens Send already filled in, and the payer still sees the bank's name
+for the tag and approves with the PIN.
+
+Details: [customer-app.md §10](customer-app.md#10-paying-friends-tags-and-send)
+and [§11](customer-app.md#11-qr-codes-pay-links-and-nfc-stickers) (QR codes,
+pay links, NFC stickers).
 
 ---
 

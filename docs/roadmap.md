@@ -30,8 +30,13 @@
   confirmation of payee, the PIN on every payment, one key per payment so a
   retry never pays twice, `P2P_TXN_LIMIT` / `P2P_DAILY_LIMIT`; tags in the
   back-office and the console (`PTAG`, `XFER … @tag`)
+- PBOS app QR codes and pay links ([customer-app.md §11](customer-app.md#11-qr-codes-pay-links-and-nfc-stickers)):
+  `/pay/@tag?amount=&note=` opens Send pre-filled after the login, *Get paid*
+  shows your QR code (with an optional amount and note), *Scan* reads a
+  friend's code with the camera or from a photo, NFC stickers written from
+  Chrome on Android or any NFC app
 - Back-office in the Unix workstation design
-- Tests: Pascal unit tests, JS codec tests (cross-checked bytes), 35 end-to-end
+- Tests: Pascal unit tests, JS codec tests (cross-checked bytes), 36 end-to-end
   scenarios (banking, administration, customer channel, payments)
 - Docs: user guide, internals reference, banking primer, ISO 8583 dialect, POS
   integration, operations, COBOL batch plan
@@ -39,9 +44,8 @@
 ## Next, in order
 
 0. **PBOS app phase 2b**: request money and split the bill (a request is
-   approved by the payer with the PIN, then paid like any tag payment), a QR
-   code and pay links for your tag (`/pay/@omar?amount=12.50&note=pizza`),
-   card details behind the PIN. **Two account modes** side by side: a real
+   approved by the payer with the PIN, then paid like any tag payment; a
+   request can travel as a pay link), card details behind the PIN. **Two account modes** side by side: a real
    account (money in and out at the teller) and a "tab" account with a credit
    limit for who-owes-whom between friends (mutual credit; balances may go
    negative, the sum of all tabs is always zero). Then phase 3: passkeys,
