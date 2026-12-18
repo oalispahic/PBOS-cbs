@@ -173,13 +173,42 @@ export async function requireSession(req: Request, res: Response, next: NextFunc
 
 export const clientIp = (req: Request) => String(req.get('cf-connecting-ip') ?? req.ip ?? '').slice(0, 64);
 
-/** Very small in-memory rate limit for the endpoints people could guess at. */
+/**
+ * Strong customer authentication for one action: the PIN again, on this
+ * device, in the same request that carries what is being approved (amount
+ * and payee). The approval cannot be reused for anything else, which is
+ * what PSD2 calls dynamic linking. Wrong PINs count towards the same lock
+ * as the login: 5 and the device is locked and signed out.
+ * Returns null when the PIN is right, otherwise the answer to send.
+ */
+export async function confirmPin(deviceId: string, pin: string): Promise<null | { status: number; body: Record<string, unknown> }> {
+  const [d] = await q<Device>(`SELECT * FROM ibank.devices WHERE device_id = $1`, [deviceId]);
+  if (!d || d.status !== 'ACTIVE') return { status: 401, body: { error: 'Your session ended. Enter your PIN to continue.', code: 'SESSION' } };
+  if (new RegExp(`^\\d{${PIN_LENGTH}}$`).test(pin) && (await checkPin(pin, d.pin_hash))) {
+    if (d.failed_attempts) await q(`UPDATE ibank.devices SET failed_attempts = 0 WHERE device_id = $1`, [deviceId]);
+    return null;
+  }
+  const fails = d.failed_attempts + 1;
+  await q(`UPDATE ibank.devices SET failed_attempts = $1::int, status = CASE WHEN $1::int >= $2::int THEN 'LOCKED' ELSE status END WHERE device_id = $3`, [fails, MAX_PIN_FAILS, deviceId]);
+  const left = Math.max(0, MAX_PIN_FAILS - fails);
+  if (!left) {
+    await q(`UPDATE ibank.sessions SET ended_at = now() WHERE device_id = $1 AND ended_at IS NULL`, [deviceId]);
+    return { status: 403, body: { error: 'Too many wrong PINs: this device is now locked. Ask the bank for a new activation code.', code: 'LOCKED' } };
+  }
+  return { status: 403, body: { error: `Wrong PIN. ${left} ${left === 1 ? 'try' : 'tries'} left.`, code: 'WRONG_PIN', attemptsLeft: left } };
+}
+
+/**
+ * Very small in-memory rate limit for the endpoints people could guess at.
+ * name groups requests (e.g. every payee lookup) so a changing path cannot
+ * dodge the limit; it defaults to the path.
+ */
 const hits = new Map<string, number[]>();
-export function rateLimit(max: number, windowMs: number) {
+export function rateLimit(max: number, windowMs: number, name?: string) {
   return (req: Request, res: Response, next: NextFunction) => {
     // Behind Cloudflare the real client is CF-Connecting-IP (set by Cloudflare,
     // not forgeable through it); X-Forwarded-For can carry whatever the client sent.
-    const key = `${req.path}|${clientIp(req)}`;
+    const key = `${name ?? req.path}|${clientIp(req)}`;
     const now = Date.now();
     const list = (hits.get(key) ?? []).filter((t) => now - t < windowMs);
     list.push(now);

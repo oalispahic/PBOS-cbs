@@ -1,7 +1,7 @@
 // PBOS service worker: makes the app installable and opens instantly.
 // The app shell is cached; /api is NEVER cached: balances and sessions
 // always come from the bank, and offline means "can't reach the bank".
-const VERSION = 'pbos-shell-v2';
+const VERSION = 'pbos-shell-v4';
 const SHELL = ['/', '/index.html', '/css/app.css', '/js/app.js', '/manifest.webmanifest', '/icons/icon.svg', '/icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {
@@ -13,8 +13,11 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api')) return;
-  // network first, so a new version shows up at once; the cache when offline
-  e.respondWith(fetch(e.request).then((r) => {
+  // network first, so a new version shows up at once; the cache when offline.
+  // no-cache: ask the server every time (a cheap 304 when nothing changed)
+  // instead of trusting the browser's HTTP cache for up to an hour.
+  const req = e.request.mode === 'navigate' ? e.request : new Request(e.request, { cache: 'no-cache' });
+  e.respondWith(fetch(req).then((r) => {
     if (r.ok) caches.open(VERSION).then((c) => c.put(e.request, r.clone()));
     return r;
   }).catch(() => caches.match(e.request).then((m) => m ?? caches.match('/index.html'))));

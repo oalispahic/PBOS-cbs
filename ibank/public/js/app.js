@@ -48,6 +48,8 @@ const P = {
   lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   phone: '<rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/>',
   refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/>',
+  back: '<path d="M15 6l-6 6 6 6"/>',
+  at: '<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.9 7.9"/>',
 };
 const icon = (name, size = 20) => h('span', { class: 'icn', style: { display: 'inline-grid' }, 'aria-hidden': 'true', html: `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${P[name]}</svg>` });
 
@@ -328,7 +330,14 @@ function openSheet(content, label) {
   $('#scrim').classList.add('open');
   setTimeout(() => sh.querySelector('button:not([aria-label=Close]), input')?.focus(), 350);
 }
-function closeSheet() {
+function closeSheet(instant) {
+  // instant: when a PIN screen takes over, the sheet must not slide over it
+  if (instant === true) {
+    for (const el of [$('#sheet'), $('#scrim')]) {
+      el.style.transition = 'none';
+      requestAnimationFrame(() => requestAnimationFrame(() => { el.style.transition = ''; }));
+    }
+  }
   $('#sheet').classList.remove('open');
   $('#sheet').setAttribute('aria-hidden', 'true');
   $('#scrim').classList.remove('open');
@@ -418,9 +427,14 @@ function homeScreen() {
           h('div', { class: 'mut', style: { fontWeight: '500' } }, 'Total balance'),
           h('div', { class: 'h bal' }, money(d.total), ' ', h('small', {}, d.bank?.base_currency ?? 'BAM'), d.total < 0 ? h('span', { class: 'chip c-bad', style: { marginLeft: '10px', verticalAlign: 'middle' } }, 'You owe') : null),
           h('div', { class: 'actions' },
-            card ? h('button', { class: 'pill pri', onclick: () => toggleFreeze(card), disabled: card.cancelled }, icon(card.frozen ? 'flake' : 'flake', 18), card.frozen ? 'Unfreeze card' : 'Freeze card') : null,
+            h('button', { class: 'pill pri', onclick: () => openSend() }, icon('up', 18), 'Send'),
+            card ? h('button', { class: 'pill sec', onclick: () => toggleFreeze(card), disabled: card.cancelled }, icon('flake', 18), card.frozen ? 'Unfreeze card' : 'Freeze card') : null,
             main ? h('button', { class: 'pill sec', onclick: () => openAccount(main) }, icon('bank', 18), 'Account details') : null,
             h('button', { class: 'pill sec', onclick: () => go('activity') }, icon('list', 18), 'Activity'))),
+        d.tag ? null : h('div', { class: 'box nudge' },
+          h('span', { class: 'av h', style: { background: 'var(--accent)', color: 'var(--accent-ink)' } }, icon('at', 20)),
+          h('span', { style: { flex: '1', minWidth: '0' } }, h('span', { class: 'rt' }, 'Get your PBOS tag'), h('span', { class: 'rs' }, 'Friends pay you by @name. They see your name, never your account number.')),
+          h('button', { class: 'pill ink', style: { minHeight: '40px', padding: '8px 14px' }, onclick: () => openTag() }, 'Choose')),
         h('div', {},
           h('h2', { class: 'h', style: { fontSize: '20px', marginBottom: '12px' } }, 'Accounts'),
           h('div', { class: 'accts' }, d.accounts.map((a) => h('button', { class: 'box acct', style: { border: '0', textAlign: 'left' }, onclick: () => openAccount(a) },
@@ -501,6 +515,7 @@ async function openTx(id) {
     h('div', { style: { marginTop: '14px' } },
       kv('Date', new Date(t.when).toLocaleString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' })),
       kv('Reason', t.note),
+      kv('PBOS tag', t.tag ? `@${t.tag}` : null),
       kv('Method', t.method), kv('Handled by', t.by), kv('Card', t.card), t.by ? null : kv('Terminal', t.terminal, true), kv('Reference', t.reference, true), kv('Auth code', t.auth, true),
       t.declined ? kv('Why', t.sub.replace(/^Declined · /, '')) : null,
       t.balanceAfter !== null && t.balanceAfter !== undefined ? kv('Balance after', `${Number(t.balanceAfter) < 0 ? '−' : ''}${money(t.balanceAfter)} BAM`) : null)), 'Transaction details');
@@ -545,6 +560,199 @@ function openCancel(card) {
   show(step1);
 }
 
+// ---------------------------------------------------------------------------
+// Paying friends: your tag, and Send
+//
+//   Send -> who (recent people, or type a tag; the bank answers with the
+//   name: confirmation of payee) -> amount and note -> PIN (approves this
+//   amount to this person) -> sent.
+//   The app makes one key per payment; a retry after "we couldn't reach the
+//   bank" sends the same key, so it can never pay twice.
+// ---------------------------------------------------------------------------
+
+const TAG_RE = /^[a-z0-9](?:[a-z0-9]|[._](?![._])){1,18}[a-z0-9]$/;
+const normTag = (s) => String(s ?? '').trim().toLowerCase().replace(/^@/, '').trim();
+const toMinor = (s) => { const v = String(s ?? '').trim().replace(',', '.'); return /^\d{1,9}(\.\d{1,2})?$/.test(v) ? Math.round(Number(v) * 100) : 0; };
+const TINTS = ['#CFE3D6', '#F6D8C3', '#D7DDF5', '#EFE3B0', '#E8D3EE', '#CDE8EC'];
+const tint = (t) => TINTS[[...String(t)].reduce((a, ch) => a + ch.charCodeAt(0), 0) % TINTS.length];
+const personAv = (p, size) => h('span', { class: 'av h', style: { background: tint(p.tag), color: '#0A0A0A', ...(size ? { width: `${size}px`, height: `${size}px` } : {}) } }, p.initials);
+
+async function openTag() {
+  let data;
+  try { data = await api('/tag'); } catch (err) { return handle(err); }
+  const err = h('div', { class: 'err', role: 'alert' });
+  const input = h('input', { id: 't-tag', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', maxlength: '21', value: data.tag ?? data.suggestion ?? '', 'aria-describedby': 't-help' });
+  const save = h('button', { class: 'pill pri', type: 'submit', style: { flex: '1' } }, data.tag ? 'Save' : 'Get this tag');
+  openSheet(h('form', { style: { display: 'flex', flexDirection: 'column', gap: '14px' }, onsubmit: async (e) => {
+    e.preventDefault();
+    const t = normTag(input.value);
+    if (!TAG_RE.test(t)) { err.textContent = 'Use 3 to 20 letters, numbers, dots or underscores, starting and ending with a letter or number.'; return; }
+    if (t === data.tag) { closeSheet(); return; }
+    save.disabled = true;
+    try {
+      await api('/tag', { tag: t });
+      await load();
+      render();
+      closeSheet();
+      toast(`You’re @${t} now`);
+    } catch (e2) {
+      if (e2 instanceof SessionEnded) return handle(e2);
+      err.textContent = e2.message;
+      save.disabled = false;
+    }
+  } },
+    h('h2', { class: 'h', style: { fontSize: '26px' } }, data.tag ? 'Your PBOS tag' : 'Choose your tag'),
+    h('p', { class: 'mut', id: 't-help', style: { margin: '0' } }, 'Friends pay you by your tag. They see your name, never your account number.'),
+    h('label', { class: 'fld', for: 't-tag' }, 'Tag', h('div', { class: 'fin' }, h('span', { class: 'h', style: { fontWeight: '800', fontSize: '18px' } }, '@'), input)),
+    h('div', { class: 'mut', style: { fontSize: '13px', marginTop: '-6px' } }, '3 to 20 letters, numbers, dots or underscores.'),
+    err,
+    h('div', { style: { display: 'flex', gap: '10px' } },
+      data.tag ? h('button', { type: 'button', class: 'pill sec', style: { flex: '1' }, onclick: () => info(`Remove @${data.tag}?`, `Friends can’t pay you by tag until you choose a new one. Nobody else can take @${data.tag} for 90 days.`, 'Remove tag', async () => {
+        try { await api('/tag', { release: true }); await load(); render(); toast('Tag removed'); } catch (e3) { handle(e3); }
+      }) }, 'Remove') : null,
+      save)), 'Your tag');
+  setTimeout(() => { input.focus(); input.select(); }, 360);
+}
+
+function openSend() {
+  const st = { payee: null, amount: '', note: '', key: null, recent: null, done: null };
+  const show = (step) => openSheet(step(), 'Send money');
+  const backBtn = (to) => h('button', { type: 'button', class: 'ib', 'aria-label': 'Back', onclick: () => show(to) }, icon('back'));
+
+  const who = () => {
+    const err = h('div', { class: 'err', role: 'alert' });
+    const input = h('input', { id: 's-to', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', placeholder: 'their tag', maxlength: '21' });
+    const find = async (tag) => {
+      const t = normTag(tag);
+      if (!TAG_RE.test(t)) { err.textContent = 'Type your friend’s tag, like @adnan.'; return; }
+      err.textContent = '';
+      try {
+        const p = await api(`/payees/${encodeURIComponent(t)}`);
+        if (p.self) { err.textContent = 'That’s your own tag.'; return; }
+        if (st.payee?.tag !== p.tag) st.key = null;
+        st.payee = p;
+        show(amountStep);
+      } catch (e) {
+        if (e instanceof SessionEnded) return handle(e);
+        err.textContent = e.message;
+      }
+    };
+    const people = h('div', { class: 'people' }, h('span', { class: 'mut', style: { fontSize: '14px' } }, 'Loading…'));
+    (async () => {
+      try {
+        st.recent ??= await api('/payees/recent');
+        people.replaceChildren(...(st.recent.length
+          ? st.recent.map((p) => h('button', { type: 'button', class: 'rcp', onclick: () => find(p.tag) }, personAv(p), p.firstName))
+          : [h('span', { class: 'mut', style: { fontSize: '14px' } }, 'People you pay will show up here.')]));
+      } catch (e) {
+        if (e instanceof SessionEnded) handle(e); else people.replaceChildren();
+      }
+    })();
+    return h('form', { style: { display: 'flex', flexDirection: 'column', gap: '18px' }, onsubmit: (e) => { e.preventDefault(); find(input.value); } },
+      h('h2', { class: 'h', style: { fontSize: '26px' } }, 'Send money'),
+      h('div', {}, h('div', { class: 'mut', style: { fontWeight: '600', marginBottom: '10px' } }, 'Recent'), people),
+      h('label', { class: 'fld', for: 's-to' }, 'Find a friend by tag',
+        h('div', { class: 'fin' }, h('span', { class: 'h', style: { fontWeight: '800', fontSize: '18px' } }, '@'), input,
+          h('button', { class: 'ib', type: 'submit', 'aria-label': 'Find', style: { width: '36px', height: '36px' } }, icon('search', 18)))),
+      err,
+      S.home.tag ? null : h('div', { class: 'box nudge', style: { border: '1px solid var(--line)' } },
+        h('span', { style: { flex: '1', minWidth: '0' } }, h('span', { class: 'rt' }, 'You don’t have a tag yet'), h('span', { class: 'rs' }, 'Get one so friends can pay you back.')),
+        h('button', { type: 'button', class: 'pill sec', style: { minHeight: '40px', padding: '8px 14px' }, onclick: openTag }, 'Choose')));
+  };
+
+  const amountStep = () => {
+    const p = st.payee;
+    const main = S.home.accounts.find((a) => a.status === 'ACTIVE') ?? S.home.accounts[0];
+    const L = S.home.limits ?? {};
+    const err = h('div', { class: 'err', role: 'alert' });
+    const amt = h('input', { id: 's-amt', class: 'amtin', inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00', value: st.amount });
+    const note = h('input', { id: 's-note', maxlength: '100', autocomplete: 'off', placeholder: 'Pizza, cinema, rent…', value: st.note });
+    const send = h('button', { class: 'pill pri', type: 'submit', style: { width: '100%' } });
+    const sync = () => { const m = toMinor(amt.value); send.disabled = !m; send.replaceChildren(icon('up', 18), m ? `Send ${money(m)} BAM` : 'Enter an amount'); };
+    amt.addEventListener('input', sync);
+    sync();
+    const limits = [L.perPayment ? `Up to ${money(L.perPayment)} per payment` : null, L.leftToday !== null && L.leftToday !== undefined ? `${money(L.leftToday)} left today` : null].filter(Boolean).join(' · ');
+    setTimeout(() => amt.focus(), 360);
+    return h('form', { style: { display: 'flex', flexDirection: 'column', gap: '18px' }, onsubmit: (e) => {
+      e.preventDefault();
+      const m = toMinor(amt.value);
+      if (!m) { err.textContent = 'Enter an amount, like 12.50.'; return; }
+      if (main && m > main.balance) { err.textContent = `You have ${money(Math.max(0, main.balance))} BAM.`; return; }
+      if (L.perPayment && m > L.perPayment) { err.textContent = `You can send up to ${money(L.perPayment)} BAM in one payment.`; return; }
+      if (L.leftToday !== null && L.leftToday !== undefined && m > L.leftToday) { err.textContent = `You can send ${money(L.leftToday)} BAM more today.`; return; }
+      // A different amount or note is a different payment: it gets a new key.
+      if (m !== toMinor(st.amount) || note.value.trim() !== st.note) st.key = null;
+      st.amount = amt.value;
+      st.note = note.value.trim();
+      confirm();
+    } },
+      h('div', { style: { display: 'flex', alignItems: 'center', gap: '12px', paddingRight: '52px' } },
+        backBtn(who), personAv(p),
+        h('div', { style: { flex: '1', minWidth: '0' } }, h('div', { class: 'rt' }, p.name), h('div', { class: 'rs' }, `@${p.tag}`))),
+      h('span', { class: 'chip c-ok', style: { alignSelf: 'flex-start', marginTop: '-8px' } }, icon('check', 14), 'The bank confirmed this name'),
+      h('div', {},
+        h('label', { for: 's-amt', class: 'mut', style: { fontWeight: '600' } }, 'Amount'),
+        h('div', { style: { display: 'flex', alignItems: 'baseline', gap: '8px' } }, amt, h('span', { class: 'h', style: { fontSize: '22px', fontWeight: '800' } }, 'BAM')),
+        h('div', { class: 'mut', style: { fontSize: '13px', marginTop: '6px' } }, main ? `From ${main.title.replace(/^Current Account .*/i, 'Main account')} · ${money(Math.max(0, main.balance))} BAM available` : ''),
+        limits ? h('div', { class: 'mut', style: { fontSize: '13px' } }, limits) : null),
+      h('label', { class: 'fld', for: 's-note' }, 'What’s it for? (optional)', h('div', { class: 'fin' }, note)),
+      err, send);
+  };
+
+  const confirm = () => {
+    const p = st.payee;
+    const m = toMinor(st.amount);
+    st.key ??= crypto.randomUUID();
+    closeSheet(true);
+    gate(pinPad({
+      title: `Send ${money(m)} BAM`, avatar: p.initials, length: S.device?.pinLength ?? 4,
+      message: `to ${p.name} (@${p.tag})${st.note ? `, for “${st.note}”` : ''}. Enter your PIN to approve.`,
+      onDone: async (pin) => {
+        let r;
+        try {
+          r = await api('/payments', { key: st.key, to: p.tag, amount: m, note: st.note, pin });
+        } catch (e) {
+          if (e instanceof SessionEnded) { closeGate(); return handle(e); }
+          if (e.data?.code === 'WRONG_PIN') throw e;
+          closeGate();
+          if (e.data?.code === 'LOCKED') return lock(e.message);
+          return show(() => failed(e));
+        }
+        closeGate();
+        st.done = r;
+        try { await load(); render(); } catch { /* the payment went through; the screen catches up later */ }
+        show(done);
+      },
+      footer: h('div', { style: { display: 'flex', justifyContent: 'center', padding: '4px 28px calc(24px + env(safe-area-inset-bottom))' } },
+        h('button', { class: 'lnk', onclick: () => { closeGate(); show(amountStep); } }, 'Cancel')),
+    }));
+  };
+
+  const failed = (e) => {
+    const unknown = e.data?.code === 'UNKNOWN';
+    return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '14px', alignItems: 'center', textAlign: 'center', paddingTop: '8px' } },
+      h('span', { class: 'av', style: { width: '64px', height: '64px', background: 'var(--neg-soft)', color: 'var(--neg)' } }, icon('warn', 28)),
+      h('h2', { class: 'h', style: { fontSize: '24px' } }, unknown ? 'We’re not sure it went through' : 'Payment not sent'),
+      h('p', { class: 'mut', style: { margin: '0' } }, e.message),
+      unknown
+        ? h('button', { class: 'pill pri', style: { width: '100%' }, onclick: confirm }, 'Try again')
+        : h('button', { class: 'pill pri', style: { width: '100%' }, onclick: () => { st.key = null; show(amountStep); } }, 'Change the payment'),
+      h('button', { class: 'pill sec', style: { width: '100%' }, onclick: closeSheet }, 'Close'));
+  };
+
+  const done = () => {
+    const r = st.done;
+    return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '14px', alignItems: 'center', textAlign: 'center', paddingTop: '8px' } },
+      h('span', { class: 'av pop', style: { width: '72px', height: '72px', background: 'var(--accent)', color: 'var(--accent-ink)' } }, icon('check', 32)),
+      h('h2', { class: 'h', style: { fontSize: '26px' } }, `${money(r.amount)} BAM sent to ${r.to.firstName}`),
+      h('p', { class: 'mut', style: { margin: '0' } }, `It’s already in ${r.to.firstName}’s PBOS account. No fees between friends.`),
+      r.txId ? h('button', { class: 'pill sec', style: { width: '100%' }, onclick: () => openTx(r.txId) }, 'See details') : null,
+      h('button', { class: 'pill ink', style: { width: '100%' }, onclick: closeSheet }, 'Done'));
+  };
+
+  show(who);
+}
+
 async function openProfile() {
   let devices = [];
   try { devices = await api('/devices'); } catch (err) { return handle(err); }
@@ -553,6 +761,10 @@ async function openProfile() {
     h('div', { style: { display: 'flex', alignItems: 'center', gap: '14px' } },
       h('span', { class: 'av h', style: { width: '56px', height: '56px', fontSize: '18px', background: 'var(--deep)', color: 'var(--accent)' } }, c.initials),
       h('div', {}, h('div', { class: 'h', style: { fontSize: '22px', fontWeight: '800' } }, `${c.firstName} ${c.lastName}`), h('div', { class: 'mut mono' }, `CIF ${c.cif}`))),
+    h('button', { class: 'lrow box', style: { border: '1px solid var(--line)' }, onclick: () => openTag() },
+      h('span', { class: 'lic' }, icon('at')),
+      h('span', { style: { flex: '1', minWidth: '0' } }, h('span', { class: 'rt' }, S.home.tag ? `@${S.home.tag}` : 'Choose your tag'), h('span', { class: 'rs' }, S.home.tag ? 'Your PBOS tag: friends pay you with it' : 'So friends can pay you by @name')),
+      icon('chev', 18)),
     h('h3', { class: 'h', style: { fontSize: '18px', marginTop: '6px' } }, 'Devices with PBOS'),
     h('div', { class: 'box', style: { border: '1px solid var(--line)' } }, devices.map((d) => h('div', { class: 'lrow' },
       h('span', { class: 'lic' }, icon('phone')),
@@ -588,6 +800,7 @@ function render() {
       h('div', { style: { padding: '0 10px 22px' } }, h('div', { class: 'h', style: { fontWeight: '800', fontSize: '30px', lineHeight: '1' } }, 'PBOS'), h('div', { class: 'mut', style: { fontSize: '13px', marginTop: '4px' } }, 'friend bank, open source')),
       h('nav', { 'aria-label': 'Main', style: { display: 'flex', flexDirection: 'column', gap: '4px' } },
         TABS.map(([k, l, i]) => h('button', { class: `nav ${S.tab === k ? 'on' : ''}`, 'aria-current': S.tab === k ? 'page' : null, onclick: () => go(k) }, icon(i), l))),
+      h('button', { class: 'pill pri', style: { marginTop: '14px' }, onclick: () => openSend() }, icon('up', 18), 'Send money'),
       h('div', { style: { flex: '1' } }),
       h('div', { style: { background: 'var(--accent)', color: 'var(--accent-ink)', borderRadius: '20px', padding: '18px', display: 'flex', flexDirection: 'column', gap: '8px' } },
         h('b', { class: 'h', style: { fontSize: '18px' } }, 'Lost your card?'), h('span', { style: { fontSize: '14px' } }, 'Freeze it in one tap. Unfreeze when it turns up.'),

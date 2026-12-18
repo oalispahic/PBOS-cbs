@@ -6,7 +6,7 @@ import { messages, ADMIN, describeResponse, parseKv } from '@pbos/iso8583';
 import { q, asCustomer, cbsLink, channel, config } from './core.ts';
 import {
   activate, login, logout, forgetDevice, requireSession, rateLimit, deviceOf, newActivationCode, normaliseCode, sha256,
-  PIN_LENGTH, IDLE_SECONDS, CODE_HOURS, type Authed,
+  confirmPin, PIN_LENGTH, IDLE_SECONDS, CODE_HOURS, type Authed,
 } from './auth.ts';
 
 const authed = (req: Request) => req as unknown as Authed;
@@ -29,7 +29,7 @@ function party(counterparty: string | null, bankName: string): string {
 // typed (field 48 MEMO=) is the reason, and the customer should see it.
 function noteOf(narrative: string | null): string | null {
   const n = String(narrative ?? '').trim();
-  if (!n || /^(CASH (DEPOSIT|WITHDRAWAL) \S+|TRANSFER \S+ > \S+|POS .*|REVERSAL OF TX \d+|BALANCE INQUIRY.*|DECLINED: .*)$/.test(n)) return null;
+  if (!n || /^(CASH (DEPOSIT|WITHDRAWAL) \S+|TRANSFER \S+ > \S+|PAYMENT TO @\S+|POS .*|REVERSAL OF TX \d+|BALANCE INQUIRY.*|DECLINED: .*)$/.test(n)) return null;
   return n === n.toUpperCase() ? n.charAt(0) + n.slice(1).toLowerCase() : n;
 }
 // Who handled it, in words a customer understands (never a staff ID).
@@ -38,7 +38,8 @@ function handledBy(terminal: string | null): string | null {
   if (/^TELLER/.test(t)) return 'A teller at the counter';
   if (t === 'BACKOFF1') return 'The bank\'s back-office';
   if (t === 'CONSOLE1') return 'A bank operator';
-  if (t === 'IBANK001' || t === 'WEB00001') return 'Online';
+  if (t === 'IBANK001') return 'You, in the PBOS app';
+  if (t === 'WEB00001') return 'Online';
   return null;
 }
 
@@ -51,7 +52,7 @@ function fromLedger(r: any, bankName: string): Item {
   let kind = 'transfer';
   switch (r.tx_type) {
     case 'PURCHASE': kind = 'card'; t = title(r.merchant_name ?? r.terminal_id ?? 'Card payment'); sub = out ? `Card •• ${r.card_last4 ?? ''}${r.offline ? ' · offline' : ''}` : 'Card payment received'; break;
-    case 'TRANSFER': sub = noteOf(r.narrative) ?? (out ? 'Sent' : 'Received'); break;
+    case 'TRANSFER': sub = [noteOf(r.narrative) ?? (out ? 'Sent' : 'Received'), r.counterparty_tag ? `@${r.counterparty_tag}` : null].filter(Boolean).join(' · '); break;
     case 'CASH_DEPOSIT': kind = 'cash'; t = 'Cash deposit'; sub = noteOf(r.narrative) ?? 'At the counter'; break;
     case 'CASH_WITHDRAWAL': kind = 'cash'; t = 'Cash withdrawal'; sub = noteOf(r.narrative) ?? 'At the counter'; break;
     case 'REVERSAL': kind = 'refund'; t = `Refund · ${title(r.merchant_name ?? party(r.counterparty, bankName))}`; sub = 'Reversed by the bank'; break;
@@ -125,6 +126,7 @@ api.get('/home', async (req, res) => {
     customer: (await sql(`SELECT cif, first_name, last_name FROM v_ibank_customer`))[0],
     accounts: await sql(`SELECT account_number, title, status, currency, balance FROM v_ibank_accounts ORDER BY opened_at`),
     cards: await sql(`SELECT * FROM v_ibank_cards ORDER BY card_id DESC`),
+    tag: (await sql(`SELECT alias FROM v_ibank_my_tag`))[0]?.alias ?? null,
   }));
   const c = data.customer;
   res.json({
@@ -133,6 +135,8 @@ api.get('/home', async (req, res) => {
     total: data.accounts.reduce((s, a) => s + Number(a.balance), 0),
     accounts: data.accounts.map((a) => ({ number: a.account_number, title: title(a.title), status: a.status, currency: a.currency, balance: Number(a.balance) })),
     cards: data.cards.map(cardView),
+    tag: data.tag,
+    limits: await appLimits(cif),
     recent: await activity(cif, 6),
   });
 });
@@ -157,12 +161,13 @@ api.get('/tx/:id', async (req, res) => {
   const r = out.row;
   res.json({
     ...out.item,
-    method: r.tx_type === 'PURCHASE' ? (r.offline ? 'Card, offline tap' : 'Card tap') : r.tx_type === 'TRANSFER' ? 'Transfer' : r.tx_type === 'REVERSAL' ? 'Reversal' : 'Cash at the counter',
+    method: r.tx_type === 'PURCHASE' ? (r.offline ? 'Card, offline tap' : 'Card tap') : r.tx_type === 'TRANSFER' ? (r.counterparty_tag ? 'Payment to a PBOS friend' : 'Transfer') : r.tx_type === 'REVERSAL' ? 'Reversal' : 'Cash at the counter',
     note: noteOf(r.narrative),
+    tag: r.counterparty_tag ?? null,
     by: r.tx_type === 'PURCHASE' ? null : handledBy(r.terminal_id),
     card: r.card_last4 ? `Debit •• ${r.card_last4}` : null,
     terminal: r.terminal_id, reference: r.rrn, auth: r.auth_code ?? null,
-    responseCode: r.response_code, narrative: r.narrative, balanceAfter: r.balance_after ?? null,
+    responseCode: r.response_code, balanceAfter: r.balance_after ?? null,
   });
 });
 
@@ -209,6 +214,164 @@ api.post('/devices/:id/revoke', async (req, res) => {
   await q(`UPDATE ibank.devices SET status = 'REVOKED' WHERE device_id = $1 AND cif = $2`, [req.params.id, cif]);
   await q(`UPDATE ibank.sessions SET ended_at = now() WHERE device_id = $1 AND cif = $2 AND ended_at IS NULL`, [req.params.id, cif]);
   res.json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// Payment tags and paying friends
+// ---------------------------------------------------------------------------
+
+const TAG_RE = /^[a-z0-9](?:[a-z0-9]|[._](?![._])){1,18}[a-z0-9]$/;
+const normTag = (s: unknown) => String(s ?? '').trim().toLowerCase().replace(/^@/, '').trim();
+const ascii = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/** What the customer may still send today (the core enforces it; the app shows it). */
+async function appLimits(cif: string) {
+  return asCustomer(cif, async (sql) => {
+    const [b] = await sql(`SELECT business_date, p2p_txn_limit, p2p_daily_limit FROM v_ibank_bank LIMIT 1`);
+    const [s] = await sql(`SELECT COALESCE(-sum(amount), 0) AS sent FROM v_ibank_activity
+                            WHERE tx_type = 'TRANSFER' AND terminal_id = $1 AND status = 'POSTED' AND amount < 0
+                              AND business_date = CAST($2 AS date)`, [config.terminalId, b?.business_date]);
+    const daily = Number(b?.p2p_daily_limit ?? 0);
+    const sent = Number(s?.sent ?? 0);
+    return { perPayment: Number(b?.p2p_txn_limit ?? 0), daily, sentToday: sent, leftToday: daily ? Math.max(0, daily - sent) : null };
+  });
+}
+
+const TAG_REASONS: Record<string, (t: string) => string> = {
+  FORMAT: () => 'Use 3 to 20 letters, numbers, dots or underscores, starting and ending with a letter or number.',
+  RESERVED: (t) => `@${t} is reserved. Pick another one.`,
+  TAKEN: (t) => `@${t} is taken. Try another one.`,
+  QUARANTINED: (t) => `@${t} was someone else’s until recently and isn’t free yet. Try another one.`,
+  NO_ACCOUNT: () => 'You need an open account before you can get a tag.',
+  NONE: () => 'You don’t have a tag.',
+};
+
+api.get('/tag', async (req, res) => {
+  const { cif } = authed(req);
+  const out = await asCustomer(cif, async (sql) => {
+    const [mine] = await sql(`SELECT alias, account_number FROM v_ibank_my_tag`);
+    if (mine) return { tag: mine.alias, account: mine.account_number, suggestion: null };
+    // Suggest the first name, then first name + initial, then with digits.
+    const [c] = await sql(`SELECT first_name, last_name FROM v_ibank_customer`);
+    const first = ascii(c?.first_name ?? '').slice(0, 16) || 'friend';
+    const options = [first, `${first}.${ascii(c?.last_name ?? '').slice(0, 1)}`, ...[7, 12, 21, 77].map((n) => `${first}${n}`)].filter((t) => TAG_RE.test(t));
+    for (const t of options) if (!(await sql(`SELECT 1 FROM ibank_find_payee($1)`, [t])).length) return { tag: null, account: null, suggestion: t };
+    return { tag: null, account: null, suggestion: null };
+  });
+  res.json(out);
+});
+
+api.post('/tag', rateLimit(20, 10 * 60_000, 'tag'), async (req, res) => {
+  const { cif } = authed(req);
+  const release = req.body?.release === true;
+  const tag = normTag(req.body?.tag);
+  if (!release && !TAG_RE.test(tag)) return res.status(400).json({ error: TAG_REASONS.FORMAT(tag) });
+  try {
+    const e = await cbsLink.request(messages.admin(channel, ADMIN.PAYMENT_TAG, { f48: release ? { CIF: cif, ACTION: 'RELEASE' } : { CIF: cif, ACTION: 'SET', ALIAS: tag } }));
+    const rc = e.response.f(39);
+    const f48 = parseKv(e.response.f(48));
+    if (rc !== '00') return res.status(409).json({ error: TAG_REASONS[f48.REASON]?.(tag) ?? FRIENDLY[rc] ?? describeResponse(rc), reason: f48.REASON, rc });
+    res.json({ ok: true, tag: release ? null : f48.ALIAS, previous: f48.PREVIOUS ?? null });
+  } catch (err) {
+    res.status(503).json({ error: FRIENDLY['91'], detail: (err as Error).message });
+  }
+});
+
+const payeeOf = (p: any) => ({ tag: p.alias, name: `${title(p.first_name)} ${title(p.last_name)}`, firstName: title(p.first_name), initials: initials(p.first_name, p.last_name) });
+
+api.get('/payees/recent', async (req, res) => {
+  const { cif } = authed(req);
+  const rows = await asCustomer(cif, (sql) => sql(`SELECT alias, first_name, last_name FROM v_ibank_recent_payees ORDER BY last_at DESC LIMIT 8`));
+  res.json(rows.map(payeeOf));
+});
+
+// Confirmation of payee: one exact tag, a name back. Rate-limited across all
+// tags so nobody can walk the directory.
+api.get('/payees/:tag', rateLimit(40, 10 * 60_000, 'payee-lookup'), async (req, res) => {
+  const { cif } = authed(req);
+  const tag = normTag(req.params.tag);
+  const [p] = TAG_RE.test(tag) ? await asCustomer(cif, (sql) => sql(`SELECT * FROM ibank_find_payee($1)`, [tag])) : [];
+  if (!p) return res.status(404).json({ error: `Nobody has @${tag}. Check the spelling with your friend.` });
+  res.json({ ...payeeOf(p), self: p.is_self });
+});
+
+const PAY_FRIENDLY: Record<string, string> = {
+  '51': 'You don’t have enough money for this payment.',
+  '52': 'That tag doesn’t belong to anyone any more. Check it with your friend.',
+  '57': 'This payment isn’t allowed from your account. Contact the bank.',
+  '78': 'That person can’t receive money right now.',
+  '12': 'This payment isn’t possible.',
+  '94': 'This payment was already sent with different details.',
+};
+function paymentError(rc: string, f48: Record<string, string>) {
+  if (rc === '61' && f48.REASON === 'DAILY_LIMIT') return `That’s over your daily limit. You can send ${(Number(f48.LEFT ?? 0) / 100).toFixed(2)} BAM more today.`;
+  if (rc === '61') return `You can send up to ${(Number(f48.LIMIT ?? 0) / 100).toFixed(2)} BAM in one payment.`;
+  return PAY_FRIENDLY[rc] ?? FRIENDLY[rc] ?? describeResponse(rc);
+}
+
+/**
+ * Pay a friend. The app sends a key it made once for this payment, the tag,
+ * the amount, a note and the PIN. The PIN approves exactly this amount to
+ * exactly this person; the key makes a double tap or a retry after a lost
+ * answer pay once: the same key always goes to the core with the same RRN,
+ * and the core answers a repeat with the first answer.
+ */
+api.post('/payments', rateLimit(30, 10 * 60_000, 'payments'), async (req, res) => {
+  const { cif, deviceId } = authed(req);
+  const key = String(req.body?.key ?? '');
+  const tag = normTag(req.body?.to);
+  const amount = Number(req.body?.amount);
+  const note = String(req.body?.note ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 100);
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(key)) return res.status(400).json({ error: 'Start the payment again.' });
+  if (!TAG_RE.test(tag)) return res.status(400).json({ error: 'Choose who to pay.' });
+  if (!Number.isSafeInteger(amount) || amount <= 0 || amount > 99_999_999_99) return res.status(400).json({ error: 'Enter an amount.' });
+
+  const { from, payee } = await asCustomer(cif, async (sql) => ({
+    from: (await sql(`SELECT account_number FROM v_ibank_accounts WHERE status = 'ACTIVE' AND ($1::text IS NULL OR account_number = $1) ORDER BY opened_at LIMIT 1`, [req.body?.from ? String(req.body.from) : null]))[0]?.account_number as string | undefined,
+    payee: (await sql(`SELECT * FROM ibank_find_payee($1)`, [tag]))[0],
+  }));
+  if (!from) return res.status(400).json({ error: 'You have no open account to pay from.' });
+  if (!payee) return res.status(404).json({ error: `Nobody has @${tag}. Check the spelling with your friend.` });
+  if (payee.is_self) return res.status(400).json({ error: 'That’s your own tag.' });
+
+  const fail = await confirmPin(deviceId, String(req.body?.pin ?? ''));
+  if (fail) return res.status(fail.status).json(fail.body);
+
+  // The channel's record: one row per (customer, key). A retry finds it.
+  let [p] = await q(`SELECT * FROM ibank.payments WHERE cif = $1 AND client_key = $2`, [cif, key]);
+  if (!p) {
+    try {
+      [p] = await q(`WITH n AS (SELECT nextval(pg_get_serial_sequence('ibank.payments', 'payment_id')) AS id)
+                     INSERT INTO ibank.payments (payment_id, cif, device_id, client_key, to_alias, from_account, amount, note, rrn, sca_method)
+                     OVERRIDING SYSTEM VALUE
+                     SELECT n.id, $1, $2, $3, $4, $5, $6, NULLIF($7, ''), 'IB' || lpad(n.id::text, 10, '0'), 'PIN' FROM n
+                     RETURNING *`, [cif, deviceId, key, tag, from, amount, note]);
+    } catch (err) {
+      if ((err as { code?: string }).code !== '23505') throw err;
+      [p] = await q(`SELECT * FROM ibank.payments WHERE cif = $1 AND client_key = $2`, [cif, key]);
+    }
+  }
+  if (p.to_alias !== tag || Number(p.amount) !== amount) return res.status(409).json({ error: PAY_FRIENDLY['94'] });
+
+  const done = async (rc: string, f48: Record<string, string> = {}) => {
+    const [tx] = await asCustomer(cif, (sql) => sql(`SELECT transaction_id, balance_after FROM v_ibank_activity WHERE rrn = $1 AND terminal_id = $2 AND amount < 0 LIMIT 1`, [p.rrn, config.terminalId]));
+    if (rc === '00') return res.json({ ok: true, txId: tx?.transaction_id ?? null, amount, to: payeeOf(payee), balanceAfter: tx?.balance_after ?? null, reference: p.rrn });
+    return res.status(409).json({ error: paymentError(rc, f48), rc, reason: f48.REASON ?? null });
+  };
+  // Already answered: give the same answer again.
+  if (p.status === 'APPROVED' || p.status === 'DECLINED') return done(p.response_code);
+
+  try {
+    const e = await cbsLink.request(messages.payByTag(channel, { cif, from: p.from_account, tag, amountMinor: amount, memo: p.note ?? undefined, rrn: p.rrn }));
+    const rc = e.response.f(39);
+    await q(`UPDATE ibank.payments SET status = $1, response_code = $2, answered_at = now() WHERE payment_id = $3`, [rc === '00' ? 'APPROVED' : 'DECLINED', rc, p.payment_id]);
+    return done(rc, parseKv(e.response.f(48)));
+  } catch (err) {
+    // No answer: the payment may or may not have happened. The same key
+    // will ask again with the same RRN and get the core's real answer.
+    await q(`UPDATE ibank.payments SET status = 'UNKNOWN' WHERE payment_id = $1`, [p.payment_id]);
+    return res.status(503).json({ error: 'We couldn’t reach the bank, so we don’t know yet if it went through. Tap Try again: you won’t pay twice.', code: 'UNKNOWN', detail: (err as Error).message });
+  }
 });
 
 // ---------------------------------------------------------------------------
