@@ -91,6 +91,17 @@ export const messages = {
     return m;
   },
 
+  /**
+   * 0200 / 400000 from the customer app: pay a friend by payment tag
+   * (field 48 TO_ALIAS=) on behalf of customer CIF. The channel keeps the
+   * RRN it chose for this payment and sends it again on a retry, so the
+   * core answers a retry with the first answer instead of paying twice.
+   */
+  payByTag(s: Sender, p: { cif: string; from: string; tag: string; amountMinor: number; memo?: string; rrn: string }): IsoMessage {
+    return base('0200', s, p.rrn).set(3, '400000').set(4, p.amountMinor).set(49, BAM).set(102, p.from)
+      .set(48, kv({ CIF: p.cif, TO_ALIAS: p.tag, MEMO: p.memo?.slice(0, 100) }));
+  },
+
   /** 0200 / 310000: balance inquiry by card or by account (field 102). */
   balance(s: Sender, target: CardData & { account?: string }): IsoMessage {
     const m = base('0200', s).set(3, '310000').set(49, BAM);
@@ -133,6 +144,7 @@ export const ADMIN = {
   CARD_STATUS: '940000',
   REGISTER_TERMINAL: '950000',
   RECONCILE: '960000',
+  PAYMENT_TAG: '970000',
   INSTALL_BANK: '900000',
   SCRAP_BANK: '909000',
   SIGN_ON: '990000',
