@@ -52,6 +52,13 @@ ops.post('/card-status', op(async (b) => {
   return messages.admin(channels.backoffice, ADMIN.CARD_STATUS, { pan: card.pan, f48: { STATUS: b.status, REASON: b.reason } });
 }));
 
+ops.post('/tag', op((b) => {
+  need(b, 'cif');
+  if (String(b.release) === 'true') return messages.admin(channels.backoffice, ADMIN.PAYMENT_TAG, { f48: { CIF: b.cif, ACTION: 'RELEASE' } });
+  need(b, 'tag');
+  return messages.admin(channels.backoffice, ADMIN.PAYMENT_TAG, { f48: { CIF: b.cif, ACTION: 'SET', ALIAS: b.tag, ACCOUNT: b.account } });
+}));
+
 ops.post('/terminal', op((b) => {
   need(b, 'terminalId', 'merchantId');
   return messages.admin(channels.backoffice, ADMIN.REGISTER_TERMINAL, {
@@ -151,7 +158,7 @@ ops.post('/log-level', op((b) => {
 
 ops.post('/parameter', op((b) => {
   need(b, 'param', 'value');
-  const money = b.param === 'CARD_TXN_LIMIT' || b.param === 'DEFAULT_OFFLINE_LIMIT';
+  const money = ['CARD_TXN_LIMIT', 'DEFAULT_OFFLINE_LIMIT', 'P2P_TXN_LIMIT', 'P2P_DAILY_LIMIT'].includes(b.param);
   return messages.admin(channels.backoffice, ADMIN.SET_PARAMETER, { f48: { PARAM: b.param, VALUE: money ? toMinor(b.value) : b.value } });
 }));
 

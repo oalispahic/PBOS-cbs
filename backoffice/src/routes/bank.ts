@@ -38,7 +38,9 @@ bank.get('/overview', async (_req, res) => {
 bank.get('/hierarchy', async (_req, res) => {
   const [bankRow] = await q(`SELECT bank_code, name, country, base_currency FROM bank LIMIT 1`);
   const branches = await q(`SELECT branch_code, name, status FROM branches ORDER BY branch_code`);
-  const customers = await q(`SELECT customer_id, cif, first_name, last_name, status, branch_code FROM customers ORDER BY cif`);
+  const customers = await q(`SELECT c.customer_id, c.cif, c.first_name, c.last_name, c.status, c.branch_code, pa.alias AS tag
+                               FROM customers c LEFT JOIN payment_aliases pa ON pa.customer_id = c.customer_id AND pa.status = 'ACTIVE'
+                              ORDER BY c.cif`);
   const accounts = await q(`SELECT account_id, account_number, account_class, customer_id, branch_code, gl_code, gl_nature, title, status, balance FROM v_account_overview ORDER BY account_number`);
   const cards = await q<{ card_id: number; pan: string; uid: string | null; account_id: number; cardholder_name: string; expiry: string; status: string }>(
     `SELECT card_id, pan, uid, account_id, cardholder_name, expiry, status FROM cards ORDER BY card_id`);
@@ -68,6 +70,7 @@ bank.get('/hierarchy', async (_req, res) => {
 bank.get('/customers', async (_req, res) => {
   res.json(await q(`
     SELECT c.cif, c.first_name, c.last_name, c.status, c.branch_code,
+           (SELECT pa.alias FROM payment_aliases pa WHERE pa.customer_id = c.customer_id AND pa.status = 'ACTIVE') AS tag,
            COALESCE(json_agg(json_build_object('account_number', a.account_number, 'balance', a.balance)
                     ORDER BY a.account_number) FILTER (WHERE a.account_number IS NOT NULL), '[]') AS accounts
       FROM customers c LEFT JOIN v_account_overview a ON a.customer_id = c.customer_id

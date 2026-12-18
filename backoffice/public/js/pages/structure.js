@@ -1,4 +1,4 @@
-import { h, api, panel, note, table, kv, ro, amt, money, word, ago, when, button, busy, dialog, confirmDialog, toast } from '../lib.js';
+import { h, api, panel, note, table, kv, ro, amt, money, word, ago, when, button, busy, dialog, confirmDialog, toast, report } from '../lib.js';
 
 // BANK.STRUCTURE: the issuing side as a tree (bank, branch, customers,
 // accounts, cards) with a properties pane, and the acquiring side
@@ -20,7 +20,7 @@ export async function structurePage({ params, setKeys }) {
   const customers = t.branches.flatMap((b) => b.customers);
   // Find a customer by name, CIF, account digits, card digits or RFID UID.
   const fold = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-  const hay = (c) => fold(`${c.cif} ${c.first_name} ${c.last_name} ${c.status} ${c.accounts.map((a) => `${a.account_number} ${a.cards.map((k) => `${k.pan} ${k.uid ?? ''}`).join(' ')}`).join(' ')}`);
+  const hay = (c) => fold(`${c.cif} ${c.first_name} ${c.last_name} ${c.status} ${c.tag ? `@${c.tag} ${c.tag}` : ''} ${c.accounts.map((a) => `${a.account_number} ${a.cards.map((k) => `${k.pan} ${k.uid ?? ''}`).join(' ')}`).join(' ')}`);
   const matches = (c, q) => fold(q).split(/\s+/).filter(Boolean).every((w) => hay(c).includes(w));
   const initial = decodeURIComponent(params[0] ?? '');
   let selected = customers.find((c) => c.cif === initial.padStart(8, '0')) ?? (initial ? customers.find((c) => matches(c, initial)) : null) ?? customers[0] ?? null;
@@ -41,6 +41,7 @@ export async function structurePage({ params, setKeys }) {
         ['CIF number', ro(c.cif, { mono: true, width: '100px' })],
         ['Short name', ro(`${c.first_name} ${c.last_name}`)],
         ['Status', ro(c.status, { tone: c.status === 'ACTIVE' ? 'ok' : 'bad', width: '100px' })],
+        ['Payment tag', ro(c.tag ? `@${c.tag}` : '(none)', { mono: true, width: '160px' })],
         ['Branch', h('div', { class: 'inl' }, ro(c.branch_code, { mono: true, width: '40px' }), h('span', {}, t.branches.find((b) => b.branch_code === c.branch_code)?.name ?? ''))],
       ])),
       panel('Accounts', table([
@@ -56,11 +57,36 @@ export async function structurePage({ params, setKeys }) {
         { label: 'RFID UID', mono: true, render: (k) => k.uid ?? '' },
         { label: 'Account', mono: true, key: 'account_number' },
       ], cards, { empty: 'No cards. Issue card (CDIS).' })),
+      tagPanel(c),
       appAccess(c),
       h('div', { class: 'bar end' },
         h('a', { class: 'btn', href: `#/operations/account/${c.cif}` }, 'Open account…'),
         h('a', { class: 'btn', href: '#/operations/card' }, 'Issue card…'),
         h('a', { class: 'btn', href: '#/operations/status' }, 'Card status…')));
+  }
+
+  // The payment tag friends pay this customer by (0600 / 970000).
+  function tagPanel(c) {
+    const field = h('input', { class: 'in mono', id: 'f-tag', autocomplete: 'off', maxlength: '21', placeholder: 'omar', value: c.tag ?? '', style: { width: '180px' } });
+    const send = async (btn, body, what) => {
+      const r = await busy(btn, api.post('/ops/tag', { cif: c.cif, ...body })).catch((err) => { toast(`E-400 ${err.message}`, 'bad'); return null; });
+      if (!r) return;
+      await report(r, what);
+      if (r.ok) setTimeout(() => location.reload(), 700);
+    };
+    return panel('Payment tag — 0600 / 970000', [
+      kv([['Tag', h('div', { class: 'inl' }, h('span', { class: 'mono' }, '@'), field)]]),
+      note('Friends pay this customer in the PBOS app by tag. The core checks it (3-20 of a-z 0-9 . _, not reserved, not taken). A released tag cannot go to anyone else for 90 days.'),
+    ], { actions: [
+      c.tag ? button('Release', async (e) => {
+        if (!(await confirmDialog({ title: 'Payment tag — Confirm', head: `Release @${c.tag}?`, text: 'Friends can no longer pay this customer by tag until a new one is set.', danger: true }))) return;
+        send(e.currentTarget, { release: true }, 'Release tag');
+      }) : null,
+      button(c.tag ? 'Change' : 'Set tag', (e) => {
+        if (!field.value.trim()) { field.classList.add('bad'); return toast('E-101 Mandatory field: tag', 'bad'); }
+        send(e.currentTarget, { tag: field.value.trim() }, 'Set tag');
+      }, 'primary'),
+    ].filter(Boolean) });
   }
 
   // The PBOS app: which devices this customer has, and a code to add one.
@@ -82,7 +108,7 @@ export async function structurePage({ params, setKeys }) {
             load();
           }) : '') },
         ], a.devices, { empty: 'No devices: the customer has not set up the PBOS app yet.' }),
-        pending ? h('span', {}, `An unused activation code is valid until ${when(pending.expires_at)}. Issuing a new one cancels it.`) : null);
+        pending ? h('span', {}, `An unused activation code is valid until ${when(pending.expires_at)}. Issuing a new one cancels it.`) : '');
     };
     load();
     return panel('PBOS app access', body, { actions: [button('Issue activation code…', async (e) => {
@@ -107,7 +133,7 @@ export async function structurePage({ params, setKeys }) {
   };
 
   const count = h('span', {});
-  const search = h('input', { class: 'in', id: 'f-find', type: 'search', autocomplete: 'off', placeholder: 'Name, CIF, account, card last 4 or RFID UID…', value: /^\d{1,8}$/.test(initial) ? '' : initial, style: { flex: '1' } });
+  const search = h('input', { class: 'in', id: 'f-find', type: 'search', autocomplete: 'off', placeholder: 'Name, CIF, @tag, account, card last 4 or RFID UID…', value: /^\d{1,8}$/.test(initial) ? '' : initial, style: { flex: '1' } });
   function filter() {
     const q = search.value.trim();
     let n = 0;

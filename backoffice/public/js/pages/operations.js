@@ -32,8 +32,8 @@ export async function operationsPage({ params, setKeys }) {
     hint: `${money(a.balance)}${a.cif ? ` · CIF ${a.cif}` : ''}`, search: `${a.title} ${a.status}`,
   }));
   const custItems = () => customers.map((c) => ({
-    value: c.cif, label: `${c.cif} · ${c.first_name} ${c.last_name}`, hint: `${c.accounts.length} account(s) · ${c.status}`,
-    search: c.accounts.map((a) => a.account_number).join(' '),
+    value: c.cif, label: `${c.cif} · ${c.first_name} ${c.last_name}`, hint: `${c.tag ? `@${c.tag} · ` : ''}${c.accounts.length} account(s) · ${c.status}`,
+    search: `${c.accounts.map((a) => a.account_number).join(' ')} ${c.tag ? `@${c.tag}` : ''}`,
   }));
   const cardItems = () => cards.map((k) => ({
     value: String(k.card_id), label: `${k.pan} · ${k.cardholder_name}`, hint: `${k.status}${k.cif ? ` · CIF ${k.cif}` : ''}`,

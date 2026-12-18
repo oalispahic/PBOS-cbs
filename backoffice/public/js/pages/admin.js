@@ -95,17 +95,18 @@ export async function adminPage({ setKeys }) {
     send('/ops/operator', { ...b, action: 'ADD' }, 'Add operator', e.currentTarget);
   }, 'primary')] });
 
-  const editable = ['CARD_TXN_LIMIT', 'DEFAULT_OFFLINE_LIMIT', 'CARD_VALIDITY_MONTHS'];
+  const editable = ['CARD_TXN_LIMIT', 'DEFAULT_OFFLINE_LIMIT', 'CARD_VALIDITY_MONTHS', 'P2P_TXN_LIMIT', 'P2P_DAILY_LIMIT'];
+  const moneyParams = ['CARD_TXN_LIMIT', 'DEFAULT_OFFLINE_LIMIT', 'P2P_TXN_LIMIT', 'P2P_DAILY_LIMIT'];
   const pName = select('param', editable, { required: true });
   const pValue = input('value', { required: true, cls: 'mono', placeholder: 'BAM for limits, months for validity' });
   const paramPanel = panel('Parameters — 0600 / 998000', [
     table([
       { label: 'Name', mono: true, key: 'name' },
-      { label: 'Value', mono: true, render: (r) => (['CARD_TXN_LIMIT', 'DEFAULT_OFFLINE_LIMIT'].includes(r.name) ? `${money(r.value)} BAM` : r.value) },
+      { label: 'Value', mono: true, render: (r) => (moneyParams.includes(r.name) ? `${money(r.value)} BAM` : r.value) },
       { label: 'Changed', render: (r) => when(r.updated_at) },
     ], params),
     kv([['Parameter', pName], ['New value', pValue]]),
-    note('Identity parameters (bank code, branch, BIN) are fixed at installation. The limits change at any time; the core reads parameters fresh for every request.'),
+    note('Identity parameters (bank code, branch, BIN) are fixed at installation. The limits change at any time; the core reads parameters fresh for every request. P2P_TXN_LIMIT and P2P_DAILY_LIMIT cap what a customer can send to friends from the PBOS app, per payment and per business day (0 = no limit).'),
   ], { actions: [button('Change', (e) => {
     if (!pValue.value.trim()) { pValue.classList.add('bad'); return toast('E-101 Mandatory field: new value', 'bad'); }
     send('/ops/parameter', { param: pName.value, value: pValue.value }, 'Set parameter', e.currentTarget);
