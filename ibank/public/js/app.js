@@ -2,10 +2,14 @@
 //
 //   splash -> (this device enrolled? PIN pad : activation) -> app
 //   app    -> Home, Card, Activity; sheets for details (a drawer on desktop)
+//   /pay/@tag?amount=&note=  (a pay link, a QR code, an NFC sticker)
+//          -> the same app, with Send pre-filled once the customer is in
 //
 // Every call goes to /api on the same origin. The session lives in an
 // HttpOnly cookie; when the server says it ended (5 minutes idle, 30
 // minutes at most), the app shows the PIN pad again.
+
+import { TAG_RE, normTag, buildPayLink, parsePayLink, minorToAmount } from './paylink.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
 
@@ -50,6 +54,10 @@ const P = {
   refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/>',
   back: '<path d="M15 6l-6 6 6 6"/>',
   at: '<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.9 7.9"/>',
+  qr: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 20h4v-3"/>',
+  scan: '<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M7 12h10"/>',
+  share: '<path d="M12 3v13M7 8l5-5 5 5"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/>',
+  image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 17l-5-5-9 8"/>',
 };
 const icon = (name, size = 20) => h('span', { class: 'icn', style: { display: 'inline-grid' }, 'aria-hidden': 'true', html: `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${P[name]}</svg>` });
 
@@ -57,7 +65,9 @@ const icon = (name, size = 20) => h('span', { class: 'icn', style: { display: 'i
 // State, API, formats
 // ---------------------------------------------------------------------------
 
-const S = { device: null, home: null, activity: null, tab: 'home', cardIx: 0, filter: 'all', search: '', locked: true };
+const S = { device: null, home: null, activity: null, tab: 'home', cardIx: 0, filter: 'all', search: '', locked: true,
+  pending: null,   // a pay link the app was opened with, waiting for login
+  onClose: null }; // run when the open sheet closes or is replaced (the scanner stops the camera)
 let idleTimer = null;
 
 class SessionEnded extends Error {}
@@ -189,7 +199,7 @@ function showLogin(note) {
   const d = S.device;
   gate(pinPad({
     title: `Welcome back, ${d.firstName}`, avatar: d.initials, length: d.pinLength,
-    message: note ?? 'Enter your PIN',
+    message: note ?? (S.pending ? `Enter your PIN to pay @${S.pending.tag}` : 'Enter your PIN'),
     onDone: async (pin) => {
       try {
         await api('/login', { pin });
@@ -227,8 +237,21 @@ function showActivation(note) {
       h('span', { class: 'av', style: { width: '64px', height: '64px', background: 'var(--accent)', color: 'var(--accent-ink)' } }, icon('phone', 28)),
       h('h1', { class: 'h', style: { fontSize: '28px', textAlign: 'center' } }, 'Set up PBOS on this device'),
       h('p', { class: 'mut', style: { margin: '0 0 8px', textAlign: 'center', maxWidth: '380px' } }, 'The bank gave you an activation code. It works once, for 24 hours. Then you choose a PIN that only works on this device.'),
+      S.pending ? pendingNote() : null,
       form)));
   setTimeout(() => cif.focus(), 50);
+}
+
+// Opened from a pay link in a browser that isn't set up. On an iPhone that's
+// the usual case: links (and NFC stickers) open in Safari, never in the app on
+// the home screen, and the two don't share a login.
+function pendingNote() {
+  const p = S.pending;
+  return h('div', { class: 'box', style: { border: '1px solid var(--line)', padding: '14px 16px', maxWidth: '380px', width: '100%', display: 'flex', gap: '12px', alignItems: 'flex-start' } },
+    h('span', { class: 'lic', style: { width: '36px', height: '36px', borderRadius: '50%', background: 'var(--soft)', display: 'grid', placeItems: 'center', flex: 'none' } }, icon('qr', 18)),
+    h('span', { style: { fontSize: '14px' } },
+      h('b', {}, `A link to pay @${p.tag}${p.amountMinor ? ` ${money(p.amountMinor)} BAM` : ''}. `),
+      'Is PBOS on your home screen? Open it there and tap Scan. Or set up this browser below.'));
 }
 
 function choosePin(cif, code) {
@@ -281,6 +304,7 @@ async function enterApp() {
   closeGate();
   render();
   armIdle();
+  if (S.pending) { const p = S.pending; S.pending = null; openSend(p); }
 }
 async function load() {
   S.home = await api('/home');
@@ -321,7 +345,9 @@ document.addEventListener('visibilitychange', () => {
 // Sheets (a bottom sheet on the phone, a drawer on desktop)
 // ---------------------------------------------------------------------------
 
+function runOnClose() { const f = S.onClose; S.onClose = null; f?.(); }
 function openSheet(content, label) {
+  runOnClose();
   const sh = $('#sheet');
   sh.setAttribute('aria-label', label ?? 'Details');
   sh.replaceChildren(h('div', { class: 'grab' }), h('div', { style: { display: 'flex', justifyContent: 'flex-end', marginBottom: '-30px' } }, h('button', { class: 'ib', 'aria-label': 'Close', onclick: closeSheet }, icon('x'))), content);
@@ -331,6 +357,7 @@ function openSheet(content, label) {
   setTimeout(() => sh.querySelector('button:not([aria-label=Close]), input')?.focus(), 350);
 }
 function closeSheet(instant) {
+  runOnClose();
   // instant: when a PIN screen takes over, the sheet must not slide over it
   if (instant === true) {
     for (const el of [$('#sheet'), $('#scrim')]) {
@@ -428,6 +455,8 @@ function homeScreen() {
           h('div', { class: 'h bal' }, money(d.total), ' ', h('small', {}, d.bank?.base_currency ?? 'BAM'), d.total < 0 ? h('span', { class: 'chip c-bad', style: { marginLeft: '10px', verticalAlign: 'middle' } }, 'You owe') : null),
           h('div', { class: 'actions' },
             h('button', { class: 'pill pri', onclick: () => openSend() }, icon('up', 18), 'Send'),
+            h('button', { class: 'pill sec', onclick: () => openReceive() }, icon('qr', 18), 'Get paid'),
+            h('button', { class: 'pill sec', onclick: () => openScan() }, icon('scan', 18), 'Scan'),
             card ? h('button', { class: 'pill sec', onclick: () => toggleFreeze(card), disabled: card.cancelled }, icon('flake', 18), card.frozen ? 'Unfreeze card' : 'Freeze card') : null,
             main ? h('button', { class: 'pill sec', onclick: () => openAccount(main) }, icon('bank', 18), 'Account details') : null,
             h('button', { class: 'pill sec', onclick: () => go('activity') }, icon('list', 18), 'Activity'))),
@@ -570,8 +599,6 @@ function openCancel(card) {
 //   bank" sends the same key, so it can never pay twice.
 // ---------------------------------------------------------------------------
 
-const TAG_RE = /^[a-z0-9](?:[a-z0-9]|[._](?![._])){1,18}[a-z0-9]$/;
-const normTag = (s) => String(s ?? '').trim().toLowerCase().replace(/^@/, '').trim();
 const toMinor = (s) => { const v = String(s ?? '').trim().replace(',', '.'); return /^\d{1,9}(\.\d{1,2})?$/.test(v) ? Math.round(Number(v) * 100) : 0; };
 const TINTS = ['#CFE3D6', '#F6D8C3', '#D7DDF5', '#EFE3B0', '#E8D3EE', '#CDE8EC'];
 const tint = (t) => TINTS[[...String(t)].reduce((a, ch) => a + ch.charCodeAt(0), 0) % TINTS.length];
@@ -614,21 +641,23 @@ async function openTag() {
   setTimeout(() => { input.focus(); input.select(); }, 360);
 }
 
-function openSend() {
-  const st = { payee: null, amount: '', note: '', key: null, recent: null, done: null };
+/** prefill: { tag, amountMinor, note } from a pay link or a scanned code */
+function openSend(prefill) {
+  const st = { payee: null, amount: prefill?.amountMinor ? minorToAmount(prefill.amountMinor) : '', note: prefill?.note ?? '', key: null, recent: null, done: null,
+    fromLink: Boolean(prefill), autoTag: prefill?.tag ?? null };
   const show = (step) => openSheet(step(), 'Send money');
   const backBtn = (to) => h('button', { type: 'button', class: 'ib', 'aria-label': 'Back', onclick: () => show(to) }, icon('back'));
 
   const who = () => {
     const err = h('div', { class: 'err', role: 'alert' });
-    const input = h('input', { id: 's-to', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', placeholder: 'their tag', maxlength: '21' });
+    const input = h('input', { id: 's-to', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', placeholder: 'their tag', maxlength: '21', value: st.autoTag ?? '' });
     const find = async (tag) => {
       const t = normTag(tag);
       if (!TAG_RE.test(t)) { err.textContent = 'Type your friend’s tag, like @adnan.'; return; }
       err.textContent = '';
       try {
         const p = await api(`/payees/${encodeURIComponent(t)}`);
-        if (p.self) { err.textContent = 'That’s your own tag.'; return; }
+        if (p.self) { err.textContent = st.fromLink ? 'That’s your own pay link: show it to a friend so they can pay you.' : 'That’s your own tag.'; return; }
         if (st.payee?.tag !== p.tag) st.key = null;
         st.payee = p;
         show(amountStep);
@@ -637,6 +666,8 @@ function openSend() {
         err.textContent = e.message;
       }
     };
+    // From a pay link: look the tag up straight away (the bank still confirms the name).
+    if (st.autoTag) { const t = st.autoTag; st.autoTag = null; setTimeout(() => find(t), 0); }
     const people = h('div', { class: 'people' }, h('span', { class: 'mut', style: { fontSize: '14px' } }, 'Loading…'));
     (async () => {
       try {
@@ -651,6 +682,10 @@ function openSend() {
     return h('form', { style: { display: 'flex', flexDirection: 'column', gap: '18px' }, onsubmit: (e) => { e.preventDefault(); find(input.value); } },
       h('h2', { class: 'h', style: { fontSize: '26px' } }, 'Send money'),
       h('div', {}, h('div', { class: 'mut', style: { fontWeight: '600', marginBottom: '10px' } }, 'Recent'), people),
+      h('button', { type: 'button', class: 'lrow box', style: { border: '1px solid var(--line)' }, onclick: () => openScan() },
+        h('span', { class: 'lic' }, icon('scan')),
+        h('span', { style: { flex: '1', minWidth: '0' } }, h('span', { class: 'rt' }, 'Scan a code'), h('span', { class: 'rs' }, 'A friend’s PBOS QR code')),
+        icon('chev', 18)),
       h('label', { class: 'fld', for: 's-to' }, 'Find a friend by tag',
         h('div', { class: 'fin' }, h('span', { class: 'h', style: { fontWeight: '800', fontSize: '18px' } }, '@'), input,
           h('button', { class: 'ib', type: 'submit', 'aria-label': 'Find', style: { width: '36px', height: '36px' } }, icon('search', 18)))),
@@ -690,6 +725,7 @@ function openSend() {
         backBtn(who), personAv(p),
         h('div', { style: { flex: '1', minWidth: '0' } }, h('div', { class: 'rt' }, p.name), h('div', { class: 'rs' }, `@${p.tag}`))),
       h('span', { class: 'chip c-ok', style: { alignSelf: 'flex-start', marginTop: '-8px' } }, icon('check', 14), 'The bank confirmed this name'),
+      st.fromLink ? h('div', { class: 'mut', style: { fontSize: '13px', marginTop: '-8px' } }, 'Filled in from a pay link. Check the name and the amount before you send.') : null,
       h('div', {},
         h('label', { for: 's-amt', class: 'mut', style: { fontWeight: '600' } }, 'Amount'),
         h('div', { style: { display: 'flex', alignItems: 'baseline', gap: '8px' } }, amt, h('span', { class: 'h', style: { fontSize: '22px', fontWeight: '800' } }, 'BAM')),
@@ -753,6 +789,166 @@ function openSend() {
   show(who);
 }
 
+// ---------------------------------------------------------------------------
+// Get paid and Scan: QR codes, pay links, NFC stickers
+//
+// A PBOS code is just a pay link (paylink.js) drawn as a QR code. Scanning it
+// in the app, opening it from a message, or tapping an NFC sticker holding it
+// all end in the same place: Send, pre-filled, still behind the bank's name
+// check and the PIN. The two QR libraries load only when needed.
+// ---------------------------------------------------------------------------
+
+let qrLib = null;
+async function qrSvg(text, px = 232) {
+  qrLib ??= (await import('/vendor/qrcode.mjs')).default;
+  const qr = qrLib(0, 'M');
+  qr.addData(text);
+  qr.make();
+  const n = qr.getModuleCount(), quiet = 4, size = n + quiet * 2;
+  let d = '';
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) d += `M${c + quiet} ${r + quiet}h1v1h-1z`;
+  // Always dark on white, also in dark mode: cameras read that best.
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" width="${px}" height="${px}" shape-rendering="crispEdges" role="img" aria-label="QR code"><rect width="${size}" height="${size}" fill="#fff"/><path d="${d}" fill="#0A0A0A"/></svg>`;
+}
+
+let jsQRp = null;
+const loadJsQR = () => jsQRp ??= new Promise((ok, no) => {
+  if (window.jsQR) return ok(window.jsQR);
+  const sc = document.createElement('script');
+  sc.src = '/vendor/jsqr.js';
+  sc.onload = () => ok(window.jsQR);
+  sc.onerror = () => { jsQRp = null; no(new Error('The scanner didn’t load. Check your connection.')); };
+  document.head.append(sc);
+});
+
+async function openReceive() {
+  if (!S.home.tag) { toast('Choose a tag first: your code is your tag'); return openTag(); }
+  const tag = S.home.tag, c = S.home.customer;
+  const box = h('div', { class: 'qrbox' });
+  const err = h('div', { class: 'err', role: 'alert', style: { minHeight: '0' } });
+  const amt = h('input', { id: 'r-amt', inputmode: 'decimal', autocomplete: 'off', placeholder: 'Any' });
+  const note = h('input', { id: 'r-note', maxlength: '100', autocomplete: 'off', placeholder: 'Pizza, cinema…' });
+  const linkTxt = h('div', { class: 'mono qrlink' });
+  const ask = h('div', { class: 'h', style: { fontSize: '18px', fontWeight: '800' } }, `@${tag}`);
+  let link = '';
+  const draw = async () => {
+    const raw = amt.value.trim();
+    const m = toMinor(raw);
+    err.textContent = raw && !m ? 'That isn’t an amount, so the code leaves it out.' : '';
+    link = buildPayLink(location.origin, { tag, amountMinor: m, note: note.value });
+    // shown decoded (Ćevapi, not %C4%86evapi); the link itself stays ASCII
+    let shown = link;
+    try { shown = decodeURIComponent(link.replaceAll('+', ' ')); } catch { /* keep it encoded */ }
+    linkTxt.textContent = shown.replace(/^https?:\/\//, '');
+    ask.textContent = m ? `@${tag} · ${money(m)} BAM` : `@${tag}`;
+    try { box.innerHTML = await qrSvg(link); } catch { box.textContent = 'Couldn’t draw the code. Use the link below.'; }
+  };
+  let t = 0;
+  const later = () => { clearTimeout(t); t = setTimeout(draw, 180); };
+  amt.addEventListener('input', later);
+  note.addEventListener('input', later);
+  const share = async () => {
+    if (!navigator.share) return copy(link, 'Pay link');
+    try { await navigator.share({ title: 'Pay me with PBOS', text: `Pay ${c.firstName} (@${tag}) with PBOS`, url: link }); } catch { /* cancelled */ }
+  };
+  const writeSticker = async () => {
+    try {
+      const w = new window.NDEFReader();
+      toast('Hold an NFC sticker to the back of your phone');
+      await w.write({ records: [{ recordType: 'url', data: link }] });
+      toast('Sticker written. Any phone that taps it can pay you.');
+    } catch (e) {
+      toast(e.name === 'NotAllowedError' ? 'PBOS wasn’t allowed to use NFC' : `Couldn’t write the sticker: ${e.message}`, false);
+    }
+  };
+  openSheet(h('div', { style: { display: 'flex', flexDirection: 'column', gap: '14px' } },
+    h('h2', { class: 'h', style: { fontSize: '26px' } }, 'Get paid'),
+    h('p', { class: 'mut', style: { margin: '0' } }, 'Friends scan this in PBOS. They see your name, and approve with their PIN.'),
+    h('div', { class: 'qrcard' }, box, ask, h('div', { class: 'mut', style: { fontSize: '14px' } }, `${c.firstName} ${c.lastName}`)),
+    h('div', { style: { display: 'flex', gap: '10px' } },
+      h('label', { class: 'fld', for: 'r-amt', style: { flex: '1', minWidth: '0' } }, 'Amount (optional)', h('div', { class: 'fin' }, amt, h('span', { class: 'mut', style: { fontWeight: '600' } }, 'BAM'))),
+      h('label', { class: 'fld', for: 'r-note', style: { flex: '1.3', minWidth: '0' } }, 'For (optional)', h('div', { class: 'fin' }, note))),
+    err,
+    linkTxt,
+    h('div', { style: { display: 'flex', gap: '10px' } },
+      h('button', { class: 'pill pri', style: { flex: '1' }, onclick: share }, icon('share', 18), navigator.share ? 'Share link' : 'Copy link'),
+      navigator.share ? h('button', { class: 'pill sec', style: { flex: '1' }, onclick: () => copy(link, 'Pay link') }, icon('copy', 18), 'Copy') : null),
+    'NDEFReader' in window
+      ? h('button', { class: 'lrow box', style: { border: '1px solid var(--line)' }, onclick: writeSticker },
+        h('span', { class: 'lic' }, icon('nfc')),
+        h('span', { style: { flex: '1', minWidth: '0' } }, h('span', { class: 'rt' }, 'Write to an NFC sticker'), h('span', { class: 'rs' }, 'Then any phone that taps it opens this link')),
+        icon('chev', 18))
+      : h('p', { class: 'mut', style: { margin: '0', fontSize: '13px', display: 'flex', gap: '10px', alignItems: 'flex-start' } }, icon('nfc', 18),
+        h('span', {}, 'Want a tap-to-pay sticker? Write this link to an NTAG sticker with an app like NFC Tools. Any iPhone or Android phone opens it with a tap.'))), 'Get paid');
+  await draw();
+}
+
+async function openScan() {
+  const msg = h('div', { class: 'mut', role: 'status', style: { fontWeight: '600', textAlign: 'center', minHeight: '22px' } }, 'Starting the camera…');
+  const video = h('video', { class: 'scanvid', playsinline: true, autoplay: true, muted: true, 'aria-label': 'Camera' });
+  video.muted = true; // the property, not just the attribute: iOS only autoplays muted video
+  const file = h('input', { type: 'file', accept: 'image/*', style: { display: 'none' } });
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  let jsQR = null, stream = null, timer = 0, stopped = false;
+  const say = (text, bad = false) => { msg.textContent = text; msg.style.color = bad ? 'var(--neg)' : ''; };
+  const stop = () => { stopped = true; clearTimeout(timer); stream?.getTracks().forEach((tr) => tr.stop()); stream = null; };
+  const decode = (src, w, ht) => {
+    const k = Math.min(1, 720 / Math.max(w, ht));
+    canvas.width = Math.round(w * k); canvas.height = Math.round(ht * k);
+    ctx.drawImage(src, 0, 0, canvas.width, canvas.height);
+    const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    return jsQR(img.data, img.width, img.height, { inversionAttempts: 'attemptBoth' })?.data ?? null;
+  };
+  const found = (text) => {
+    const p = parsePayLink(text, location.origin);
+    if (!p) { say('That code isn’t a PBOS pay link.', true); return false; }
+    stop();
+    navigator.vibrate?.(30);
+    openSend(p);
+    return true;
+  };
+  const tick = () => {
+    if (stopped) return;
+    if (video.readyState >= 2 && video.videoWidth) { const t = decode(video, video.videoWidth, video.videoHeight); if (t && found(t)) return; }
+    timer = setTimeout(tick, 160);
+  };
+  file.addEventListener('change', async () => {
+    const f = file.files?.[0];
+    file.value = '';
+    if (!f) return;
+    try {
+      jsQR ??= await loadJsQR();
+      const bmp = await createImageBitmap(f);
+      const t = decode(bmp, bmp.width, bmp.height);
+      if (!t) return say('No QR code found in that photo.', true);
+      found(t);
+    } catch (e) { say(e.message || 'Couldn’t read that photo.', true); }
+  });
+  openSheet(h('div', { style: { display: 'flex', flexDirection: 'column', gap: '14px' } },
+    h('h2', { class: 'h', style: { fontSize: '26px' } }, 'Scan to pay'),
+    h('div', { class: 'scanbox' }, video, h('span', { class: 'scanframe', 'aria-hidden': 'true' })),
+    msg,
+    h('div', { style: { display: 'flex', gap: '10px' } },
+      h('button', { class: 'pill sec', style: { flex: '1' }, onclick: () => file.click() }, icon('image', 18), 'From a photo'),
+      h('button', { class: 'pill sec', style: { flex: '1' }, onclick: () => openSend() }, icon('at', 18), 'Type a tag')),
+    file), 'Scan to pay');
+  S.onClose = stop;
+  try { jsQR = await loadJsQR(); } catch (e) { return say(e.message, true); }
+  if (stopped) return;
+  if (!navigator.mediaDevices?.getUserMedia) return say('The camera isn’t available here. Use a photo of the code instead.', true);
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+    if (stopped) { stream.getTracks().forEach((tr) => tr.stop()); return; }
+    video.srcObject = stream;
+    await video.play().catch(() => {});
+    say('Point the camera at a friend’s PBOS code');
+    tick();
+  } catch (e) {
+    say(e.name === 'NotAllowedError' ? 'PBOS may not use the camera. Allow it in your settings, or use a photo of the code.' : 'No camera found. Use a photo of the code instead.', true);
+  }
+}
+
 async function openProfile() {
   let devices = [];
   try { devices = await api('/devices'); } catch (err) { return handle(err); }
@@ -765,6 +961,10 @@ async function openProfile() {
       h('span', { class: 'lic' }, icon('at')),
       h('span', { style: { flex: '1', minWidth: '0' } }, h('span', { class: 'rt' }, S.home.tag ? `@${S.home.tag}` : 'Choose your tag'), h('span', { class: 'rs' }, S.home.tag ? 'Your PBOS tag: friends pay you with it' : 'So friends can pay you by @name')),
       icon('chev', 18)),
+    S.home.tag ? h('button', { class: 'lrow box', style: { border: '1px solid var(--line)' }, onclick: () => openReceive() },
+      h('span', { class: 'lic' }, icon('qr')),
+      h('span', { style: { flex: '1', minWidth: '0' } }, h('span', { class: 'rt' }, 'Your QR code'), h('span', { class: 'rs' }, 'Pay link, share, NFC sticker')),
+      icon('chev', 18)) : null,
     h('h3', { class: 'h', style: { fontSize: '18px', marginTop: '6px' } }, 'Devices with PBOS'),
     h('div', { class: 'box', style: { border: '1px solid var(--line)' } }, devices.map((d) => h('div', { class: 'lrow' },
       h('span', { class: 'lic' }, icon('phone')),
@@ -801,6 +1001,7 @@ function render() {
       h('nav', { 'aria-label': 'Main', style: { display: 'flex', flexDirection: 'column', gap: '4px' } },
         TABS.map(([k, l, i]) => h('button', { class: `nav ${S.tab === k ? 'on' : ''}`, 'aria-current': S.tab === k ? 'page' : null, onclick: () => go(k) }, icon(i), l))),
       h('button', { class: 'pill pri', style: { marginTop: '14px' }, onclick: () => openSend() }, icon('up', 18), 'Send money'),
+      h('button', { class: 'pill sec', style: { marginTop: '8px' }, onclick: () => openReceive() }, icon('qr', 18), 'Get paid'),
       h('div', { style: { flex: '1' } }),
       h('div', { style: { background: 'var(--accent)', color: 'var(--accent-ink)', borderRadius: '20px', padding: '18px', display: 'flex', flexDirection: 'column', gap: '8px' } },
         h('b', { class: 'h', style: { fontSize: '18px' } }, 'Lost your card?'), h('span', { style: { fontSize: '14px' } }, 'Freeze it in one tap. Unfreeze when it turns up.'),
@@ -822,6 +1023,11 @@ async function boot() {
   applyTheme(saved ? saved === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches);
   const tab = location.hash.slice(1);
   if (['home', 'card', 'activity'].includes(tab)) S.tab = tab;
+  // Opened from a pay link? Remember it for after the login, and tidy the
+  // address so a reload doesn't start the same payment again.
+  const link = parsePayLink(location.href, location.origin);
+  if (link) { S.pending = link; history.replaceState(null, '', '/#home'); }
+  else if (location.pathname.startsWith('/pay/')) history.replaceState(null, '', '/#home');
   splash('');
   const started = Date.now();
   try {

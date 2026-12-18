@@ -7,6 +7,8 @@
   "dependencies": {
     "@pbos/iso8583": "*",
     "express": "^5.1.0",
-    "pg": "^8.16.0"
+    "jsqr": "^1.4.0",
+    "pg": "^8.16.0",
+    "qrcode-generator": "^2.0.4"
   }
 }
