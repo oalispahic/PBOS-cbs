@@ -69,9 +69,11 @@ test("core: nobody touches another customer's card or account", async () => {
   const steal = messages.transfer(app, A.acct, B.acct, 100);
   steal.set(48, `CIF=${B.cif}`);
   assert.equal(rc(await send(steal)), '57');
+  // Even from her own account, the app pays other people only by payment
+  // tag (payments.e2e.test.ts), never by account number.
   const own = messages.transfer(app, A.acct, B.acct, 100);
   own.set(48, `CIF=${A.cif}`);
-  assert.equal(rc(await send(own)), '00');
+  assert.equal(rc(await send(own)), '57');
 });
 
 test('core: a block the bank put on a card cannot be lifted by the customer', async () => {
