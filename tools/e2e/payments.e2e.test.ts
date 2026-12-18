@@ -236,3 +236,22 @@ apiTests('app: choose a tag, find a friend, pay with the PIN; a double tap pays 
   assert.equal(broke.status, 409);
   assert.equal(broke.body.rc, '51');
 });
+
+(IBANK ? test : test.skip)('app: pay links open the app, the QR libraries load, only the app may use the camera', async () => {
+  const page = await fetch(`${IBANK}/pay/@adnan?amount=12.50&note=Pizza`);
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get('content-type') ?? '', /text\/html/);
+  assert.match(await page.text(), /<script type="module" src="\/js\/app\.js">/);
+  assert.equal(page.headers.get('permissions-policy'), 'camera=(self), microphone=(), geolocation=()');
+  for (const f of ['/vendor/qrcode.mjs', '/vendor/jsqr.js', '/js/paylink.js']) {
+    const r = await fetch(`${IBANK}${f}`);
+    assert.equal(r.status, 200, f);
+    assert.match(r.headers.get('content-type') ?? '', /javascript/, f);
+    assert.equal(r.headers.get('cache-control'), 'no-cache', f);
+    await r.arrayBuffer();
+  }
+  // only the two named files: anything else under /vendor is just the app page
+  const other = await fetch(`${IBANK}/vendor/express`);
+  assert.match(other.headers.get('content-type') ?? '', /text\/html/);
+  await other.arrayBuffer();
+});
