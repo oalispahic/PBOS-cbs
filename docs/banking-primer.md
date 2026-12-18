@@ -227,6 +227,34 @@ purpose, so you can see it in the database).
 
 **See it:** `MaskPan` in `cbs/src/protocol/iso8583.pas`; the message log.
 
+## 16. Paying people: aliases, confirmation of payee, strong authentication
+
+Three ideas from modern payments, all in the PBOS app's *Send*:
+
+- **Alias directories.** Nobody wants to type an IBAN to pay for pizza. Brazil
+  (PIX keys), India (UPI IDs), Singapore (PayNow), Wise (Wisetag) and Revolut
+  (RevTag) all let you pay a short name that a directory turns into an
+  account. The directory belongs to the bank (or the central bank), not the
+  app; it answers one exact name at a time so it can't be scraped, and a
+  freed name isn't handed to someone else straight away.
+- **Confirmation of payee.** Before you pay, the bank tells you whose name is
+  on the receiving side. The UK has had it since 2020; the EU made it
+  mandatory in October 2025 (*Verification of Payee*). It stops typos and a
+  whole family of scams ("I changed banks, pay this account instead").
+- **Strong customer authentication with dynamic linking** (PSD2). A payment
+  needs two of: something you have (this phone), something you know (the
+  PIN), something you are (a fingerprint). And the approval must be tied to
+  *this* amount and *this* payee, so a stolen session can't redirect money.
+  PBOS asks for the PIN in the same request that carries the amount and the
+  payee.
+
+Plus the old one from section 7: **idempotency**. The app makes one key per
+payment, so a double tap or a retry after a timeout still pays once.
+
+**See it:** `transactions/paytags.pas` and the `TRANSFER` branch of
+`HandleFinancial` in the CBS; `POST /payments` in `ibank/src/routes.ts`;
+[customer-app.md §10](customer-app.md#10-paying-friends-tags-and-send).
+
 ## Further reading
 
 - *ISO 8583:1987* field list: the Wikipedia article is a good start.

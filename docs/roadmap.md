@@ -24,16 +24,24 @@
   device-bound PIN, PSD2-style sessions, home, card freeze and cancel,
   activity, devices; customer-only database views; the core enforces
   ownership for terminal class CUSTOMER
+- PBOS app phase 2a ([customer-app.md §10](customer-app.md#10-paying-friends-tags-and-send)):
+  payment tags (the core's alias directory, 0600 / 970000, 90-day
+  quarantine), paying friends by tag (0200 / 400000 with `TO_ALIAS=`),
+  confirmation of payee, the PIN on every payment, one key per payment so a
+  retry never pays twice, `P2P_TXN_LIMIT` / `P2P_DAILY_LIMIT`; tags in the
+  back-office and the console (`PTAG`, `XFER … @tag`)
 - Back-office in the Unix workstation design
-- Tests: Pascal unit tests, JS codec tests (cross-checked bytes), 28 end-to-end
-  scenarios (banking, administration, customer channel)
+- Tests: Pascal unit tests, JS codec tests (cross-checked bytes), 35 end-to-end
+  scenarios (banking, administration, customer channel, payments)
 - Docs: user guide, internals reference, banking primer, ISO 8583 dialect, POS
   integration, operations, COBOL batch plan
 
 ## Next, in order
 
-0. **PBOS app phase 2**: send to a friend, request / split the bill, card
-   details, all with step-up. **Two account modes** side by side: a real
+0. **PBOS app phase 2b**: request money and split the bill (a request is
+   approved by the payer with the PIN, then paid like any tag payment), a QR
+   code and pay links for your tag (`/pay/@omar?amount=12.50&note=pizza`),
+   card details behind the PIN. **Two account modes** side by side: a real
    account (money in and out at the teller) and a "tab" account with a credit
    limit for who-owes-whom between friends (mutual credit; balances may go
    negative, the sum of all tabs is always zero). Then phase 3: passkeys,

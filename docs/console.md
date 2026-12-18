@@ -255,7 +255,7 @@ inquiry; anything else is the ISO 8583 message the core receives.
 | Code | Alias | What | Sends | Role |
 |---|---|---|---|---|
 | `BANK` | bank | The bank: identity, branches, every parameter, GL balances, whether the books balance | DB | AUDITOR |
-| `CUST [cif\|name]` | customer | No argument: every customer. A CIF or a unique name: one customer with accounts and cards | DB | AUDITOR |
+| `CUST [cif\|name\|@tag]` | customer | No argument: every customer. A CIF, a unique name or a payment tag: one customer with their tag, accounts and cards | DB | AUDITOR |
 | `ACCT <account>` | account | Balance and the last 10 ledger entries | DB | AUDITOR |
 | `STMT <account> [n]` | statement | Statement, oldest first, with opening and closing balance (default 30 entries) | DB | AUDITOR |
 | `CARD <pan\|uid\|last4>` | card | Card status, expiry, account, last transactions | DB | AUDITOR |
@@ -277,7 +277,8 @@ inquiry; anything else is the ISO 8583 message the core receives.
 | `CDST <card> <status> [reason]` | cardstatus | ACTIVE, BLOCKED, LOST, STOLEN, CLOSED | 0600 / 940000 | OPERATOR |
 | `CDEP <account> <amount> [reason]` | deposit | Cash deposit; the reason shows in the customer's app | 0200 / 210000 | OPERATOR |
 | `CWDL <account> <amount> [reason]` | withdraw | Cash withdrawal; the reason shows in the customer's app | 0200 / 010000 | OPERATOR |
-| `XFER <from> <to> <amount> [memo]` | transfer | Transfer; GL accounts allowed (a staff privilege) | 0200 / 400000 | OPERATOR |
+| `XFER <from> <to> <amount> [memo]` | transfer | Transfer; `<to>` can be a payment tag (`XFER 0131 @adnan 5`); GL accounts allowed (a staff privilege) | 0200 / 400000 | OPERATOR |
+| `PTAG <cif> <@tag> [account]` / `PTAG <cif> RELEASE` | tag | Set or release a customer's payment tag (friends pay them by it in the app) | 0600 / 970000 | OPERATOR |
 | `BALQ <account>` | balance | Balance inquiry through the core | 0200 / 310000 | AUDITOR |
 | `REVT <tx>` | reverse | Reverse a transaction (posts its mirror image) | 0400 | OPERATOR |
 | `TRMR <tid> <merchant> ...` | newterminal | Register a POS terminal (and a new merchant) | 0600 / 950000 | OPERATOR |
@@ -292,7 +293,7 @@ inquiry; anything else is the ISO 8583 message the core receives.
 | `TCTL <tid> OPEN\|CLOSE\|DECOMMISSION [reason]` | termctl | Close a terminal at once, or let it back | 0600 / 993000 | OPERATOR |
 | `AUTH STOP <reason>` / `AUTH RESUME` | payments | Stop or resume all authorizations | 0600 / 994000 | ADMIN |
 | `LOGL DEBUG\|INFO\|WARN\|ERROR` | loglevel | The core's log level, until it restarts | 0600 / 995000 | ADMIN |
-| `PARM <name> <value>` | param | Change a parameter | 0600 / 998000 | ADMIN |
+| `PARM <name> <value>` | param | Change a parameter (`CARD_TXN_LIMIT`, `DEFAULT_OFFLINE_LIMIT`, `P2P_TXN_LIMIT`, `P2P_DAILY_LIMIT` in BAM; `CARD_VALIDITY_MONTHS`) | 0600 / 998000 | ADMIN |
 | `OPER <action> <opr> [role] [name]` | operator | ADD, ENABLE, DISABLE, ROLE, PASSWORD | 0600 / 997000 | ADMIN |
 | `PASS` | password | Change your own password | 0600 / 997000 | AUDITOR |
 | `SETU` | setup | Install the bank (only while it is NEW) | 0600 / 900000 | none yet |

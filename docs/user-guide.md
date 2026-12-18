@@ -156,8 +156,11 @@ The bank at a glance.
 ### 4.2 Bank structure
 
 A tree of who belongs to what. Select a customer to see their properties on
-the right: accounts, cards, and **PBOS app access** (the devices they use the
-app on, and *Issue activation code…*, see [§5.12](#512-give-a-friend-the-pbos-app)).
+the right: accounts, cards, their **payment tag** (set, change or release it,
+see [§5.13](#513-a-friends-payment-tag)) and **PBOS app access** (the devices
+they use the app on, and *Issue activation code…*, see
+[§5.12](#512-give-a-friend-the-pbos-app)). The **Find** box takes a name, CIF,
+`@tag`, account, card digits or RFID UID.
 
 - **Left, the issuing side**: Bank 777 → branch 001 → customers (by CIF) →
   their accounts (with balances) → their cards (masked number, expiry, RFID
@@ -277,7 +280,7 @@ sends a 0600 message to the CBS; the answer appears at the bottom of the page.
 | **Core status** | asks the CBS (0600 / 992000): version, uptime, requests since start, open connections and who they are, operator sessions, the payment switch, the log level, whether the danger zone is enabled |
 | **Payment switch** | whether payments are being approved; **Stop all payments** (with a reason) or **Resume payments** |
 | **Operators** | who may sign on to the console, their role and status, failed sign-ons, open sessions; **Disable** / **Enable** (Enable also lets a revoked operator back in); **Add an operator** |
-| **Parameters** | every bank parameter; change the card purchase limit, the default offline limit or the card validity |
+| **Parameters** | every bank parameter; change the card purchase limit, the default offline limit, the card validity, or what customers may send to friends from the app (`P2P_TXN_LIMIT` per payment, `P2P_DAILY_LIMIT` per day) |
 | **Audit log** | the last 40 administrative actions: who (an operator, or **(web)** for this back-office), what, the answer, and the details, passwords masked |
 | **Danger zone** | scrap the whole bank ([§5.10](#510-start-over-the-danger-zone)) |
 
@@ -506,6 +509,24 @@ A cached balance no longer matches the ledger. This should never happen.
    PIN or a device locked after five wrong PINs: issue a new code.
 
 Details: [customer-app.md](customer-app.md).
+
+### 5.13 A friend's payment tag
+
+Friends pay each other in the app by **@tag** (Send → type the tag or pick a
+recent person → the app shows the name the bank has for it → amount, note,
+PIN). Usually they choose their own tag in the app. To do it for them:
+**Bank structure** → select the friend → *Payment tag* → type it → **Set
+tag** (or **Change**, or **Release**). The core refuses a tag that is badly
+formed, reserved (`bank`, `admin`…), taken, or released by someone else less
+than 90 days ago, and says which. In the console: `PTAG <cif> @name`.
+
+A payment shows in both friends' activity with the note and the other
+person's tag; staff see it in the journal as a TRANSFER from `IBANK001` with
+the narrative set to the note (or `PAYMENT TO @tag`). If a friend says "it
+didn't go through": look it up by the reference in their app (`IB…`); a
+second try with the same payment never pays twice.
+
+Details: [customer-app.md §10](customer-app.md#10-paying-friends-tags-and-send).
 
 ---
 

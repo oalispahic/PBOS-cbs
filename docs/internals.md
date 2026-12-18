@@ -411,6 +411,13 @@ Only BACKOFFICE and CONSOLE terminals pass `RequireTerminalAllowed` for
 | `940000` | change card status | 2 PAN or 48 `UID=`; 48 `STATUS=;REASON=` | 48 `STATUS=` | statuses ACTIVE, BLOCKED, LOST, STOLEN, CLOSED; only BLOCKED → ACTIVE can be undone (`57` otherwise) |
 | `950000` | register terminal | 48 `TID=;CLASS=;MERCHANT=;MERCHANT_NAME=;SETTLEMENT=;OFFLINE_LIMIT=;DESC=` | 48 `TID=` | POS needs a merchant; an unknown merchant ID is created on the fly with its settlement account; default offline limit = parameter `DEFAULT_OFFLINE_LIMIT` |
 | `960000` | reconciliation | | 48 `STATUS=OK|BREAK;ACCOUNTS=;ENTRIES=;BREAKS=;LEDGER_TOTAL=` | read-only, see below |
+| `970000` | payment tag (`transactions/paytags.pas`) | 48 `[CIF=;]ACTION=SET;ALIAS=[;ACCOUNT=]` or `ACTION=RELEASE` | 48 `ALIAS=;ACCOUNT=[;PREVIOUS=]` | rules in `common/tagnames.pas` (also unit-tested); one ACTIVE tag per customer and per name (partial unique indexes); a released tag is refused to anyone else for 90 days; declines put `REASON=` in 48. Also allowed from CUSTOMER terminals, always for the customer named in `CIF=` |
+
+Transfers to a tag (0200 / 400000 with 48 `TO_ALIAS=`) resolve the tag with
+`ResolveTag` inside the posting transaction, so a tag released a moment
+earlier can no longer receive. From a CUSTOMER terminal, `CheckAppLimits`
+then compares the amount with `P2P_TXN_LIMIT` and, summing that customer's
+POSTED app transfers for the business date, with `P2P_DAILY_LIMIT`.
 
 Installation, operators and system control (`system/sysops.pas`):
 
@@ -521,11 +528,19 @@ All tables live in schema `cbs`.
   SHA-256, terminal, start, last use, end).
 - **`audit_log`**: append-only, one row per administrative or operator
   action (see [§5.2](#52-dispatch-tprocessorhandle)).
+- **`payment_aliases`**: the payment tag directory (migration 007): tag,
+  customer, the account it pays into, ACTIVE or RELEASED with who and when.
+  Rows are never deleted; a released row keeps the tag in quarantine.
+
+Schema `ibank` belongs to the customer channel: `activation_codes`,
+`devices`, `sessions` (migration 006) and `payments` (007: one row per
+payment a customer approved, with the app's key, the RRN the channel chose,
+how it was approved, and the core's answer).
 
 `bank_parameters` keys: `BANK_STATUS` (NEW/OPEN), `BANK_CODE`,
 `BRANCH_CODE`, `BUSINESS_DATE`, `CARD_BIN`, `CARD_VALIDITY_MONTHS`,
-`CARD_TXN_LIMIT`, `DEFAULT_OFFLINE_LIMIT`, `AUTHORIZATION` (OPEN/STOPPED),
-`AUTHORIZATION_REASON`.
+`CARD_TXN_LIMIT`, `DEFAULT_OFFLINE_LIMIT`, `P2P_TXN_LIMIT`,
+`P2P_DAILY_LIMIT`, `AUTHORIZATION` (OPEN/STOPPED), `AUTHORIZATION_REASON`.
 
 Money is `bigint` minor units everywhere (12.50 BAM = `1250`).
 
@@ -581,6 +596,8 @@ even a compromised back-office cannot move money except by asking the CBS.
 | `v_reconciliation` | CBS 960000, overview, account page | cached vs ledger balance per account, and the difference |
 | `v_trial_balance` | overview | ledger total per nature (customer accounts count as LIABILITY) |
 | `v_account_overview` | back-office everywhere | account + owner + cached balance |
+| `v_ibank_*` | the ibank channel only | the logged-in customer's rows (filtered on the setting `ibank.cif`): customer, accounts, cards, activity (with the other side's tag), declined payments, own tag, recent payees |
+| `ibank_find_payee(tag)` | the ibank channel only | a `SECURITY DEFINER` function, not a view: one exact tag → first and last name, never the account; the only way the channel reads the directory |
 
 ### 6.5 Identifiers
 
